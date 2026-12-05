@@ -54,7 +54,7 @@ concept OnReadStateCallback = std::invocable<F, FILE*, int> &&
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 struct Node {
 public:
-    static std::optional<std::string> CreateNode(Node<A,C,R>*, ELNodeInbox*, ClientNodeInbox*, A&&, C&&, R&&);
+    static std::optional<std::string> CreateNode(Node<A,C,R>&, ELNodeInbox*, ClientNodeInbox*, A&&, C&&, R&&, NodeID);
     ~Node();
     Node()                              = default;
     Node(const Node<A,C,R>&)            = delete;
@@ -149,6 +149,7 @@ public:
 
     NodeID                                                          leader_id_               = -1;
     NodeID                                                          voted_for_               = -1;
+	NodeID															my_id_					 = -1;
 
     FD                                                              epoll_fd_                = -1;
     FD                                                              event_fd_                = -1;
@@ -170,58 +171,60 @@ public:
 };
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
-inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>* n, ELNodeInbox* el_inbox, ClientNodeInbox* client_inbox,
-    A&& apply_entry_to_sm, C&& on_commit_callback, R&& on_read_state_callback) {
+inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>& n, ELNodeInbox* el_inbox, ClientNodeInbox* client_inbox,
+    A&& apply_entry_to_sm, C&& on_commit_callback, R&& on_read_state_callback, NodeID my_id) {
         static_assert(EVENT_LOOP_THREADS > 0 && (EVENT_LOOP_THREADS & (EVENT_LOOP_THREADS - 1)) == 0,
             "Node: EVENT_LOOP_THREADS must be a power of 2 (MPSC inbox requires it)");
         static_assert(SNAPSHOT_CHUNK_SIZE >= MAX_CLUSTER_HEADER_SIZE,
             "Node: SNAPSHOT_CHUNK_SIZE must be at least as large as MAX_CLUSTER_HEADER_SIZE (determined by MAX_NODES)");
 
-        n->el_inbox_ = el_inbox;
-        n->client_inbox_ = client_inbox;
-        n->apply_entry_ = apply_entry_to_sm;
-        n->on_commit_callback_ = on_commit_callback;
-        n->on_read_state_callback_ = on_read_state_callback;
-        n->running_.store(true, std::memory_order_release);
+        n.el_inbox_ = el_inbox;
+        n.client_inbox_ = client_inbox;
+        n.apply_entry_ = apply_entry_to_sm;
+        n.on_commit_callback_ = on_commit_callback;
+        n.on_read_state_callback_ = on_read_state_callback;
+        n.running_.store(true, std::memory_order_release);
 
-        n->next_indexes_[MY_ID] = -1;
-        n->match_indexes_[MY_ID] = -1;
-        n->chunks_sent_[MY_ID] = -1;
-        n->voters_.reserve(BASE_CLUSTER_SIZE);
+        n.next_indexes_[my_id] = -1;
+        n.match_indexes_[my_id] = -1;
+        n.chunks_sent_[my_id] = -1;
+        n.voters_.reserve(BASE_CLUSTER_SIZE);
 
-        n->randomize_election_timeout();
-        n->heartbeat_period_secs_ = HEARTBEAT_INTERVAL_NS / NS_PER_SEC;
-        n->heartbeat_period_nsecs_ = HEARTBEAT_INTERVAL_NS % NS_PER_SEC;
-        n->flush_period_secs_ = FLUSH_INTERVAL_NS / NS_PER_SEC;
-        n->flush_period_nsecs_ = FLUSH_INTERVAL_NS % NS_PER_SEC;
+        n.randomize_election_timeout();
+        n.heartbeat_period_secs_ = HEARTBEAT_INTERVAL_NS / NS_PER_SEC;
+        n.heartbeat_period_nsecs_ = HEARTBEAT_INTERVAL_NS % NS_PER_SEC;
+        n.flush_period_secs_ = FLUSH_INTERVAL_NS / NS_PER_SEC;
+        n.flush_period_nsecs_ = FLUSH_INTERVAL_NS % NS_PER_SEC;
 
-        n->epoll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
-        n->event_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-        n->election_timeout_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-        n->heartbeat_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-        n->flush_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+		n.my_id_ = my_id;
 
-        if (n->epoll_fd_ < 0 || n->event_fd_ < 0 || n->election_timeout_fd_ < 0 || n->heartbeat_fd_ < 0 || n->flush_fd_ < 0) {
+        n.epoll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
+        n.event_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        n.election_timeout_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        n.heartbeat_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        n.flush_fd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+
+        if (n.epoll_fd_ < 0 || n.event_fd_ < 0 || n.election_timeout_fd_ < 0 || n.heartbeat_fd_ < 0 || n.flush_fd_ < 0) {
             return "failed to create Node - failed to create FDs\n";
         }
 
         uint8_t err{0};
         int shift = -1;
-        auto res = n->register_fd(n->event_fd_, EPOLLIN | EPOLLET);
+        auto res = n.register_fd(n.event_fd_, EPOLLIN | EPOLLET);
         err |= bool(res) << ++shift;
-        res = n->register_fd(n->election_timeout_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.election_timeout_fd_, EPOLLIN | EPOLLET);
         err |= (bool(res) << ++shift);
-        res = n->register_fd(n->heartbeat_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.heartbeat_fd_, EPOLLIN | EPOLLET);
         err |= (bool(res) << ++shift);
-        res = n->register_fd(n->flush_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.flush_fd_, EPOLLIN | EPOLLET);
         err |= (bool(res) << ++shift);
 
         if (err) {
             return "Failed to create Node - failed to register FDs\n";
         }
 
-        n->set_timer(n->election_timeout_fd_, n->election_timeout_secs_, n->election_timeout_nsecs_);
-        n->set_timer_periodic(n->flush_fd_, n->flush_period_secs_, n->flush_period_nsecs_);
+        n.set_timer(n.election_timeout_fd_, n.election_timeout_secs_, n.election_timeout_nsecs_);
+        n.set_timer_periodic(n.flush_fd_, n.flush_period_secs_, n.flush_period_nsecs_);
 
         // SIGPIPE would otherwise kill the process if a peer disappears
         // mid-send. send/recv calls also pass MSG_NOSIGNAL belt-and-
@@ -239,7 +242,7 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>* n, ELNode
 
         for (uint i = 0; i < EVENT_LOOP_THREADS; ++i) {
             std::optional<std::string> create_el_err = EventLoop<SOCKET_TYPE>::CreateEventLoop(
-                &n->loops_[i], el_inbox, i, num_peers_init, &n->wake_armed_, n->event_fd_
+                n.loops_[i], el_inbox, n.my_id_, i, num_peers_init, &n.wake_armed_, n.event_fd_
             );
             if (create_el_err) {
                 return (
@@ -251,36 +254,36 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>* n, ELNode
         constinit static std::array<IPAddr, BASE_CLUSTER_SIZE> addrs = get_addrs();
 
         for (int i = 0; i < BASE_CLUSTER_SIZE; ++i) {
-            n->node_ids_.set_cluster_node(i);
-            if (i == MY_ID) continue;
+            n.node_ids_.set_cluster_node(i);
+            if (i == n.my_id_) continue;
 
-            n->loops_[i & (EVENT_LOOP_THREADS - 1)].outbound_inbox.PushOne(
+            n.loops_[get_loop_idx(i)].outbound_inbox.PushOne(
                 EventLoopMessage(
                     AddPeerMsg{ .ip_addr = addrs[i], .dest_id = i }
                 )
             );
 
-            n->node_ids_.set_online_node(i);
+            n.node_ids_.set_online_node(i);
         }
 
         for (uint i = 0; i < EVENT_LOOP_THREADS; ++i) {
-            n->threads_[i] = std::jthread([n, i] {
-                std::optional<std::string> loop_err = n->loops_[i].Run();
+            n.threads_[i] = std::jthread([&n, i] {
+                std::optional<std::string> loop_err = n.loops_[i].Run();
                 #ifdef DEBUG
                 if (loop_err) {
                     std::cout << "event loop " << i << " crashed:\n" << loop_err.value() << "\n";
                 }
                 #endif
             });
-            n->loops_[i].Wake();
+            n.loops_[i].Wake();
         }
 
         const char* __restrict mode;
         mode = access(LOG_FILE_PATH, F_OK) == 0
             ? "r+"
             : "w+";
-        n->log_fp_ = ::fopen(LOG_FILE_PATH, mode);
-        if (n->log_fp_ == NULL) {
+        n.log_fp_ = ::fopen(LOG_FILE_PATH, mode);
+        if (n.log_fp_ == NULL) {
             return (std::format(
                 "Error opening log file with path {}\n{}\n",
                 LOG_FILE_PATH, errno
@@ -294,7 +297,7 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>* n, ELNode
         }
         #endif
 
-        std::optional<std::string> recover_err = n->recover();
+        std::optional<std::string> recover_err = n.recover();
         if (recover_err) {
             return (std::format(
                 "Failed to create node: {}\n",
@@ -326,7 +329,7 @@ inline Node<A,C,R>::~Node() {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::Wake() {
     #ifdef DEBUG
-    std::cout << "attempting to wake Node " << MY_ID << "\n";
+    std::cout << "attempting to wake Node " << my_id_ << "\n";
     #endif
     if (!wake_armed_.load(std::memory_order_acquire) && !wake_armed_.exchange(true, std::memory_order_acq_rel)) {
         wake_unconditional();
@@ -338,14 +341,14 @@ template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::request_votes() {
     iterate_node_ids([&](size_t id){
         #ifdef DEBUG
-        std::cout << "sending RV to peer " << id << " on event loop " << static_cast<int>(id & (EVENT_LOOP_THREADS - 1)) << "\n";
+        std::cout << "sending RV to peer " << id << " on event loop " << static_cast<int>(get_loop_idx(id)) << "\n";
         #endif
         auto& el = loops_[get_loop_idx(id)];
         el.outbound_inbox.PushOne(
             EventLoopMessage(RequestVoteReqPayload{
                 .dest_id = static_cast<NodeID>(id),
                 .term = current_term_,
-                .candidate_id = MY_ID,
+                .candidate_id = my_id_,
                 .last_log_idx = static_cast<uint32_t>(log_.size() - 1) + base_logical_idx_,
                 .last_log_term = log_.empty() ? base_term_ : log_.back().term
             })
@@ -409,7 +412,7 @@ inline void Node<A,C,R>::forward_request(const std::byte(* __restrict commands)[
     auto& el = loops_[get_loop_idx(leader_id_)];
     ForwardLeaderMsg msg{
         .entries_len = num_entries,
-        .sender_id = MY_ID,
+        .sender_id = my_id_,
         .dest_id = static_cast<NodeID>(leader_id_),
         .term = current_term_
     };
@@ -473,7 +476,7 @@ inline void Node<A,C,R>::randomize_election_timeout() {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::advance_to_term(uint32_t term) {
     #ifdef DEBUG
-    std::cout << "this node (id " << MY_ID << ") advanced to term " << term << "\n";
+    std::cout << "this node (id " << my_id_ << ") advanced to term " << term << "\n";
     #endif
 
     current_term_ = term;
@@ -487,7 +490,7 @@ inline void Node<A,C,R>::advance_to_term(uint32_t term) {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<const char*> Node<A,C,R>::demote() {
     #ifdef DEBUG
-    std::cout << "this node (id " << MY_ID << ") was demoted\n";
+    std::cout << "this node (id " << my_id_ << ") was demoted\n";
     #endif
 
     NodeState old = state_;
@@ -510,13 +513,13 @@ inline std::optional<const char*> Node<A,C,R>::demote() {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::become_leader() {
     #ifdef DEBUG
-    std::cout << "This node (id = " << MY_ID << ") won the election\n";
+    std::cout << "This node (id = " << my_id_ << ") won the election\n";
 
     std::cout << "log.size() = " << log_.size() << "\n";
     std::cout << "last_applied_idx_ = " << last_applied_idx_ << "\n";
     #endif
 
-    leader_id_ = MY_ID;
+    leader_id_ = my_id_;
     state_ = NodeState::Leader;
     // voters_.clear();
     // voted_for_ = -1;
@@ -631,7 +634,7 @@ inline void Node<A,C,R>::commit_entries_if_available() {
     #endif
     if (new_commit_idx == commit_index_) return;
 
-    std::span<LogEntry> committed(log_.begin() + (commit_index_ - base_logical_idx_ + 1), log_.begin() + (new_commit_idx - base_logical_idx_ + 1) + 1); // TODO: verify this works
+    std::span<LogEntry> committed(log_.begin() + (commit_index_ - base_logical_idx_ + 1), log_.begin() + (new_commit_idx - base_logical_idx_ + 1)); // TODO: verify this works
     on_commit_callback_(committed, new_commit_idx);
 
     commit_index_ = new_commit_idx;
@@ -753,7 +756,7 @@ inline std::optional<std::string> Node<A,C,R>::recover() {
         size_t cluster_size_bytes;
         ::fread(&cluster_size_bytes, sizeof(cluster_size_bytes), 1, snapshot_fp_);
         node_ids_.reset_cluster(snapshot_fp_, cluster_size_bytes);
-        node_ids_.set_unavailable_node(MY_ID);
+        node_ids_.set_unavailable_node(my_id_);
 
         #ifdef DEBUG
         std::cout << "---RECOVERY---:\n";
@@ -913,7 +916,7 @@ inline std::optional<std::string> Node<A,C,R>::send_append_entries(int32_t next_
         s.size(),
         dest_id,
         current_term_,
-        MY_ID,
+        my_id_,
         prev_log_idx,
         prev_log_term,
         commit_index_
@@ -956,7 +959,7 @@ inline std::optional<std::string> Node<A,C,R>::send_install_snapshot(EventLoop<S
     std::cout << "term = " << current_term_ << "\n";
     std::cout << "chunk = " << chunks_sent_[dest_id] << "\n";
     std::cout << "dest id = " << dest_id << "\n";
-    std::cout << "leader_id = " << MY_ID << "\n";
+    std::cout << "leader_id = " << my_id_ << "\n";
     #endif
 
     struct stat snapshot_stat;
@@ -973,7 +976,7 @@ inline std::optional<std::string> Node<A,C,R>::send_install_snapshot(EventLoop<S
         .offset = chunks_sent_[dest_id] * SNAPSHOT_CHUNK_SIZE,
         .dest_id = dest_id,
         .term = current_term_,
-        .leader_id = MY_ID,
+        .leader_id = my_id_,
         .done = done
     };
 
@@ -1013,7 +1016,7 @@ inline void Node<A,C,R>::iterate_node_ids(auto&& callback) {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::print_cluster() {
-    std:: cout << "current cluster: " << MY_ID << ", ";
+    std:: cout << "current cluster: " << my_id_ << ", ";
     iterate_node_ids([](size_t id){ // iterates through online (reachable) nodes only
         std::cout << id << ", ";
     });

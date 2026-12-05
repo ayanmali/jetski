@@ -57,7 +57,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 0}, el);
@@ -71,7 +71,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 0}, el);
@@ -86,7 +86,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
-                            .server_id = MY_ID,
+                            .server_id = my_id_,
                             .prev_log_idx = payload.prev_log_idx,
                             .term = current_term_,
                             .success = 0}, el);
@@ -105,7 +105,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
-                            .server_id = MY_ID,
+                            .server_id = my_id_,
                             .prev_log_idx = payload.prev_log_idx,
                             .term = current_term_,
                             .success = 0}, el);
@@ -130,7 +130,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = payload.entries_len,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 1}, el);
@@ -194,7 +194,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 send(AppendEntriesRespPayload{
                     .entries_len = payload.entries_len,
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .prev_log_idx = payload.prev_log_idx,
                     .term = current_term_,
                     .success = 1}, el);
@@ -235,7 +235,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     #endif
                     send(RequestVoteRespPayload{
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .term = current_term_,
                         .vote_granted = 0}, el);
                     return {};
@@ -258,7 +258,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     write_voted_for();
                     send(RequestVoteRespPayload{
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .term = current_term_,
                         .vote_granted = 1}, el);
                     #ifdef DEBUG
@@ -274,7 +274,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 #endif
                 send(RequestVoteRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .term = current_term_,
                     .vote_granted = 0}, el);
                 return {};
@@ -327,7 +327,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 #endif
                 send(InstallSnapshotRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .term = current_term_}, el);
 
                 if (payload.offset == 0) {
@@ -385,7 +385,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 ::fseek(snapshot_fp_, snapshot_config_and_data_offset_bytes(), SEEK_SET);
                 ::fread(&cluster_size, sizeof(cluster_size), 1, snapshot_fp_);
                 node_ids_.reset_cluster(snapshot_fp_, cluster_size);
-                node_ids_.set_unavailable_node(MY_ID);
+                node_ids_.set_unavailable_node(my_id_);
                 ::rewind(snapshot_fp_);
 
                 #ifdef DEBUG
@@ -632,7 +632,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 auto p = RequestVoteReqPayload{
                     .dest_id = payload.source_id,
                     .term = current_term_,
-                    .candidate_id = MY_ID,
+                    .candidate_id = my_id_,
                     .last_log_idx = static_cast<uint32_t>(log_.size() - 1) + base_logical_idx_,
                     .last_log_term = log_.empty() ? base_term_ : log_.back().term,
                 };
@@ -727,11 +727,11 @@ inline std::optional<std::string> Node<A,C,R>::OnElectionTimeout() {
     state_ = NodeState::Candidate;
 
     ++current_term_;
-    voted_for_ = MY_ID;
+    voted_for_ = my_id_;
     write_current_term();
     write_voted_for();
     voters_.clear();
-    voters_.insert(MY_ID);
+    voters_.insert(my_id_);
 
     for (int i = 0; i < MAX_TIMER_RETRIES; ++i) {
         uint64_t expirations = 0;

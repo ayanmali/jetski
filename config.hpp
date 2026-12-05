@@ -13,14 +13,12 @@
 static constexpr int BASE_CLUSTER_SIZE = 3;
 
 static constexpr std::string INIT_CLUSTER[BASE_CLUSTER_SIZE] = {
-    "172.26.0.10",
-    "172.26.0.11",
-    "172.26.0.12",
+    "127.0.0.2",
+    "127.0.0.3",
+    "127.0.0.4",
 };
 
 static constexpr size_t MAX_NODES = 8; // the maximum number of nodes in the cluster that can be accomodated (used for writing cluster data to snapshot/state files)
-
-static constexpr int MY_ID = 0;
 
 static constexpr int CMD_SIZE = 4; // # of bytes that each command in the log occupies
 
@@ -69,9 +67,9 @@ static constexpr uint64_t FLUSH_INTERVAL_NS = FLUSH_INTERVAL_MS * 1000000;
 
 static constexpr int MAX_TIMER_RETRIES = 4;
 
-static constexpr const char LOG_FILE_PATH[] = "/raft/persistence/log";
-static constexpr const char SNAPSHOT_FILE_PATH[] = "/raft/persistence/snapshot";
-static constexpr const char STATE_MACHINE_FILE_PATH[] = "/raft/persistence/state";
+static constexpr const char LOG_FILE_PATH[] = "/raft/persistence3/log";
+static constexpr const char SNAPSHOT_FILE_PATH[] = "/raft/persistence3/snapshot";
+static constexpr const char STATE_MACHINE_FILE_PATH[] = "/raft/persistence3/state";
 
 /* Don't change this */
 static constexpr int BITS_PER_BYTE = 8;
@@ -170,4 +168,6 @@ static constexpr const char* STATE_MACHINE_TMP_FILE_PATH = sm_tmp.data;
 static constexpr FixedString snapshot_tmp_path = FixedString(SNAPSHOT_FILE_PATH);
 static constexpr auto snapshot_tmp = snapshot_tmp_path + FixedString{".tmp"};
 static constexpr const char* SNAPSHOT_TMP_FILE_PATH = snapshot_tmp.data;
+
+static constexpr bool LOOPBACK = INIT_CLUSTER[0].starts_with("127"); 
 /* ----------------- */

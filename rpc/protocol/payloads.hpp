@@ -52,12 +52,12 @@ struct AppendEntriesReqPayload {
     size_t entries_len;
     NodeID dest_id; // for routing purposes only; not serialized across network
     uint32_t term;
-    uint32_t leader_id;
+    NodeID leader_id;
     uint32_t prev_log_idx;
     uint32_t prev_log_term;
     uint32_t leader_commit;
 
-    AppendEntriesReqPayload(size_t entries_len, NodeID dest_id, uint32_t term, uint32_t leader_id, uint32_t prev_log_idx, uint32_t prev_log_term, uint32_t leader_commit) :
+    AppendEntriesReqPayload(size_t entries_len, NodeID dest_id, uint32_t term, NodeID leader_id, uint32_t prev_log_idx, uint32_t prev_log_term, uint32_t leader_commit) :
         entries_len(entries_len),
         dest_id(dest_id),
         term(term),
@@ -92,7 +92,7 @@ struct RequestVoteReqPayload {
     IPAddrPort client_ip_addr; // populated by the event loop on client read; not serialized across network
     NodeID dest_id; // for routing purposes only; not serialized across network
     uint32_t term;
-    uint32_t candidate_id;
+    NodeID candidate_id;
     uint32_t last_log_idx;
     uint32_t last_log_term;
 
@@ -134,7 +134,7 @@ struct InstallSnapshotReqPayload {
     FD fd; // populated by the event loop on client read; not serialized across network
     NodeID dest_id; // for routing purposes only; populated by the event loop
     uint32_t term;
-    uint32_t leader_id;
+	NodeID leader_id;
     uint8_t done; // non-zero if this is the last chunk
 
     // InstallSnapshotReqPayload(std::vector<std::byte>& snapshot, NodeID node_id, uint32_t term, uint32_t leader_id, uint32_t last_included_idx, uint32_t last_included_term, uint32_t offset, uint8_t done)

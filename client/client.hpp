@@ -17,17 +17,17 @@ struct RaftClient {
     RaftClient<A,C,R>& operator=(RaftClient<A,C,R>&&) = delete;
     RaftClient(RaftClient<A,C,R>&&) = delete;
 
-    static std::optional<std::string> CreateRaftClient(RaftClient<A,C,R>* client, A&& apply_func, C&& on_commit_callback, R&& on_read_state_callback);
+    static std::optional<std::string> CreateRaftClient(RaftClient<A,C,R>& client, A&& apply_func, C&& on_commit_callback, R&& on_read_state_callback, NodeID node_id);
     void AppendCommands(const std::vector<const std::byte*>& commands);
     void AppendCommands(const std::byte (&commands)[MAX_ENTRIES][CMD_SIZE], size_t num_entries);
     void ReadState(FILE*);
-    std::optional<std::string> Start();
+    void Start();
     void Stop();
 
     Node<A,C,R> node_;
     ELNodeInbox eli_{};
     ClientNodeInbox ci_{};
-    std::jthread node_thread_;
+    std::thread node_thread_;
 
 };
 
@@ -91,10 +91,9 @@ inline void RaftClient<A,C,R>::ReadState(FILE* out) {
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
-inline std::optional<std::string> RaftClient<A,C,R>::Start() {
-    std::optional<std::string> err;
-    node_thread_ = std::jthread([&node_r = node_, &err]() {
-        err = node_r.MainLoop();
+inline void RaftClient<A,C,R>::Start() {
+    node_thread_ = std::thread([&node_r = node_]() {
+		std::optional<std::string> err = node_r.MainLoop();
         if (err) {
             #ifdef DEBUG
             std::cout << "Raft node crashed: " << err.value() << "\n";
@@ -102,7 +101,6 @@ inline std::optional<std::string> RaftClient<A,C,R>::Start() {
         }
         return err;
     });
-    return err;
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
@@ -116,11 +114,12 @@ inline void RaftClient<A,C,R>::Stop() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string>
-RaftClient<A,C,R>::CreateRaftClient(RaftClient<A,C,R>* client, A&& apply_func, C&& on_commit_callback, R&& on_read_state_callback) {
-    std::optional<std::string> node_err = Node<A,C,R>::CreateNode(&client->node_, &client->eli_, &client->ci_,
-                                                        std::forward<decltype(apply_func)&&>(apply_func),
+RaftClient<A,C,R>::CreateRaftClient(RaftClient<A,C,R>& client, A&& apply_func, C&& on_commit_callback, R&& on_read_state_callback, NodeID node_id) {
+    std::optional<std::string> node_err = Node<A,C,R>::CreateNode(client.node_, &client.eli_, &client.ci_,
+                                                        std::forward<decltype(apply_func)>(apply_func),
                                                         std::forward<decltype(on_commit_callback)>(on_commit_callback),
-                                                        std::forward<decltype(on_read_state_callback)>(on_read_state_callback));
+														std::forward<decltype(on_read_state_callback)>(on_read_state_callback),
+														node_id);
 
     if (node_err) {
         return node_err.value();

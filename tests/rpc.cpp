@@ -1,10 +1,17 @@
-#include "../rpc/event_loop/event_loop.hpp"
+// include "../rpc/event_loop/event_loop.hpp"
 #include "../client/client.hpp"
 #include <cstdio>
 #include <thread>
 #include <iostream>
 
-int main() {
+int main(int argc, char* argv[]) {
+	if (argc < 3 || std::strcmp(argv[1], "--id") != 0) {
+		std::cout << "Must provide node ID argument (e.g. `... [--id id]`)\n";
+		return 1;
+	}
+	const NodeID my_id = std::stoi(argv[2]);
+	std::cout << "node id = " << my_id << "\n";
+
     std::cout << "Testing RPC correctness\n";
     auto apply_func = [](FILE* state_machine_fp, const LogEntry& entry) {
         ::fseek(state_machine_fp, 0, SEEK_END);
@@ -14,8 +21,10 @@ int main() {
 
     auto on_commit = [](std::span<LogEntry> entries, int idx){
         std::cout << "on commit callback - index = " << idx << "\n";
+		std::cout << "size of entries = " << entries.size() << "\n";
         std::cout << "committed entries:\n";
-        for (auto e : entries) {
+		std::cout << "span address = " << &entries << "\n";
+        for (const LogEntry& e : entries) {
             std::cout << "term = " << e.term << ", ";
             std::cout << "data = {";
             for (std::byte b : e.data_) {
@@ -30,7 +39,7 @@ int main() {
 
     using Client = RaftClient<decltype(apply_func), decltype(on_commit), decltype(on_read)>;
     Client c{};
-    std::optional<std::string> client_err = Client::CreateRaftClient(&c, std::move(apply_func), std::move(on_commit), std::move(on_read));
+    std::optional<std::string> client_err = Client::CreateRaftClient(c, std::move(apply_func), std::move(on_commit), std::move(on_read), my_id);
     if (client_err) {
         #ifdef DEBUG
         std::cout << client_err.value() << "\n";
