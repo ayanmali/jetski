@@ -1019,7 +1019,7 @@ inline void Node<A,C,R>::iterate_node_ids(auto&& callback) {
 }
 
 inline void Node::print_cluster() {
-    std:: cout << "current cluster: " << MY_ID << ", ";
+    std:: cout << "current cluster: " << my_id_ << ", ";
     iterate_node_ids([](size_t id){ // iterates through online (reachable) nodes only
         std::cout << id << ", ";
     });
