@@ -1,4 +1,3 @@
-*config.hpp
 idk.cpp
 rpc/client/
 rpc/server/
@@ -8,9 +7,10 @@ rpc/proto.hpp
 rpc/protocol.hpp
 rpc/serde.hpp
 thread_pool/*
-unit
+unit*
 prof
 debug.log
+persistence*
 persistence/log
 persistence/metadata
 persistence/snapshot
@@ -18,3 +18,5 @@ persistence/state
 *.data
 *.perf
 *.old
+*_trace
+*.txt

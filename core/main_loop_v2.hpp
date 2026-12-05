@@ -57,7 +57,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 0}, el);
@@ -71,7 +71,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 0}, el);
@@ -86,7 +86,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
-                            .server_id = MY_ID,
+                            .server_id = my_id_,
                             .prev_log_idx = payload.prev_log_idx,
                             .term = current_term_,
                             .success = 0}, el);
@@ -105,7 +105,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
-                            .server_id = MY_ID,
+                            .server_id = my_id_,
                             .prev_log_idx = payload.prev_log_idx,
                             .term = current_term_,
                             .success = 0}, el);
@@ -130,7 +130,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     send(AppendEntriesRespPayload{
                         .entries_len = payload.entries_len,
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .prev_log_idx = payload.prev_log_idx,
                         .term = current_term_,
                         .success = 1}, el);
@@ -194,7 +194,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 send(AppendEntriesRespPayload{
                     .entries_len = payload.entries_len,
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .prev_log_idx = payload.prev_log_idx,
                     .term = current_term_,
                     .success = 1}, el);
@@ -235,7 +235,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     #endif
                     send(RequestVoteRespPayload{
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .term = current_term_,
                         .vote_granted = 0}, el);
                     return {};
@@ -258,7 +258,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     write_voted_for();
                     send(RequestVoteRespPayload{
                         .client_ip_addr = payload.client_ip_addr,
-                        .server_id = MY_ID,
+                        .server_id = my_id_,
                         .term = current_term_,
                         .vote_granted = 1}, el);
                     #ifdef DEBUG
@@ -274,7 +274,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 #endif
                 send(RequestVoteRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .term = current_term_,
                     .vote_granted = 0}, el);
                 return {};
@@ -284,12 +284,21 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             else if constexpr (std::is_same_v<T, InstallSnapshotReqPayload>) {
                 #ifdef DEBUG
                 std::cout << "found IS RPC from node " << payload.leader_id << "\n";
+                std::cout << "last applied idx = " << last_applied_idx_ << "\n";
+                std::cout << "current term = " << current_term_ << "\n";
                 std::cout << "payload.term = " << payload.term << "\n";
                 std::cout << "payload.last_included_idx = " << payload.last_included_idx << "\n";
                 std::cout << "payload.last_included_term = " << payload.last_included_term << "\n";
                 std::cout << "payload.offset = " << payload.offset << "\n";
                 std::cout << "payload.leader_id = " << payload.leader_id << "\n";
                 std::cout << "payload.done = " << static_cast<int>(payload.done) << "\n";
+                std::cout << "payload.data_len = " << payload.data_len << "\n";
+                std::cout << "payload partial state bytes:\n";
+                for (std::byte b : payload.partial_state) {
+                    std::cout << static_cast<int>(b) << ", ";
+                }
+                std::cout << "\n";
+                print_cluster();
                 #endif
                 IPAddr ip_addr = (payload.client_ip_addr >> 16) & 0xFFFFFFFF;
                 auto& el = loops_[get_loop_idx(payload.leader_id)];
@@ -318,10 +327,9 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 #endif
                 send(InstallSnapshotRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
-                    .server_id = MY_ID,
+                    .server_id = my_id_,
                     .term = current_term_}, el);
 
-                // for the first snapshot chunk, the cluster data is given at the start, after the last_included_idx and last_included_term
                 if (payload.offset == 0) {
                     if (snapshot_tmp_fp_ != nullptr) {
                         ::fclose(snapshot_tmp_fp_);
@@ -330,10 +338,6 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     if (snapshot_tmp_fp_ == NULL) return (
                         "error in InstallSnapshotRPC handler; failed to open snapshot tmp file\n"
                     );
-                    size_t cluster_size;
-                    std::memcpy(&cluster_size, payload.partial_state + snapshot_config_and_data_offset_bytes(), sizeof(cluster_size));
-                    node_ids_.reset_cluster(payload.partial_state + snapshot_config_and_data_offset_bytes() + sizeof(cluster_size), cluster_size);
-                    node_ids_.set_unavailable_node(MY_ID);
                 }
 
                 // write data into snapshot file at given offset
@@ -351,6 +355,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
 
                 snapshot_fp_ = ::fopen(SNAPSHOT_FILE_PATH, "r+");
 
+                // note: last included idx/term is included in the snapshot file bytes as well as the payload itself
                 if (payload.last_included_idx > last_applied_idx_) {
                     const size_t offset = payload.last_included_idx - base_logical_idx_;
                     if (offset < log_.size() && log_[offset].term == payload.last_included_term) {
@@ -375,6 +380,18 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 last_applied_term_ = payload.last_included_term;
                 base_logical_idx_ = payload.last_included_idx + 1;
                 base_term_ = payload.last_included_term;
+
+                size_t cluster_size;
+                ::fseek(snapshot_fp_, snapshot_config_and_data_offset_bytes(), SEEK_SET);
+                ::fread(&cluster_size, sizeof(cluster_size), 1, snapshot_fp_);
+                node_ids_.reset_cluster(snapshot_fp_, cluster_size);
+                node_ids_.set_unavailable_node(my_id_);
+                ::rewind(snapshot_fp_);
+
+                #ifdef DEBUG
+                std::cout << "new cluster configuration after snapshot first chunk:\n";
+                print_cluster();
+                #endif
                 return {};
             }
 
@@ -607,7 +624,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 auto p = RequestVoteReqPayload{
                     .dest_id = payload.source_id,
                     .term = current_term_,
-                    .candidate_id = MY_ID,
+                    .candidate_id = my_id_,
                     .last_log_idx = static_cast<uint32_t>(log_.size() - 1) + base_logical_idx_,
                     .last_log_term = log_.empty() ? base_term_ : log_.back().term,
                 };
@@ -702,11 +719,11 @@ inline std::optional<std::string> Node<A,C,R>::OnElectionTimeout() {
     state_ = NodeState::Candidate;
 
     ++current_term_;
-    voted_for_ = MY_ID;
+    voted_for_ = my_id_;
     write_current_term();
     write_voted_for();
     voters_.clear();
-    voters_.insert(MY_ID);
+    voters_.insert(my_id_);
 
     for (int i = 0; i < MAX_TIMER_RETRIES; ++i) {
         uint64_t expirations = 0;

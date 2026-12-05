@@ -52,7 +52,7 @@ One event loop runs on one thread.
 template <SocketType T>
 struct EventLoop {
     public:
-    static std::optional<std::string> CreateEventLoop(EventLoop*, ELNodeInbox*, NodeID this_id, uint num_peers_init, std::atomic<bool>* node_wake_armed, FD node_event_fd);
+    static std::optional<std::string> CreateEventLoop(EventLoop&, ELNodeInbox*, NodeID node_id, int this_id, uint num_peers_init, std::atomic<bool>* node_wake_armed, FD node_event_fd);
     EventLoop() = default;
     ~EventLoop();
     EventLoop(EventLoop&&) = delete;
@@ -67,7 +67,9 @@ struct EventLoop {
 
     SPSCQueue<EventLoopMessage, EVENT_LOOP_INBOX_RING_CAP> outbound_inbox{};
 
-    NodeID this_id;
+	NodeID node_id;
+    int this_id;
+	
     std::atomic<bool> stopped{false};
 
     private:
@@ -153,47 +155,43 @@ struct EventLoop {
 #include "./peer.hpp"
 
 template <SocketType T>
-inline std::optional<std::string> EventLoop<T>::CreateEventLoop(EventLoop* loop, ELNodeInbox* node_inbox, NodeID this_id, uint num_peers_init, std::atomic<bool>* node_wake_armed, FD node_event_fd) {
-    loop->node_inbox = node_inbox;
-    loop->this_id = this_id;
-    loop->peer_id_to_conn.resize(num_peers_init);
-    loop->node_wake_armed = node_wake_armed;
-    loop->node_event_fd = node_event_fd;
-    loop->heartbeat_period_sec = HEARTBEAT_INTERVAL_NS / NS_PER_SEC;
-    loop->heartbeat_period_nsec = HEARTBEAT_INTERVAL_NS % NS_PER_SEC;
-    loop->rpc_timeout_sec = RPC_TIMEOUT_NS / NS_PER_SEC;
-    loop->rpc_timeout_nsec = RPC_TIMEOUT_NS % NS_PER_SEC;
+inline std::optional<std::string> EventLoop<T>::CreateEventLoop(EventLoop& loop, ELNodeInbox* node_inbox, NodeID node_id, int this_id, uint num_peers_init, std::atomic<bool>* node_wake_armed, FD node_event_fd) {
+    loop.node_inbox = node_inbox;
+	loop.node_id = node_id;
+    loop.this_id = this_id;
+    loop.peer_id_to_conn.resize(num_peers_init);
+    loop.node_wake_armed = node_wake_armed;
+    loop.node_event_fd = node_event_fd;
+    loop.heartbeat_period_sec = HEARTBEAT_INTERVAL_NS / NS_PER_SEC;
+    loop.heartbeat_period_nsec = HEARTBEAT_INTERVAL_NS % NS_PER_SEC;
+    loop.rpc_timeout_sec = RPC_TIMEOUT_NS / NS_PER_SEC;
+    loop.rpc_timeout_nsec = RPC_TIMEOUT_NS % NS_PER_SEC;
 
     uint8_t errs{0};
     uint8_t count{0};
     // Epoll fd
-    loop->epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
-    errs |= (loop->epoll_fd < 0) << count++;
+    loop.epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
+    errs |= (loop.epoll_fd < 0) << count++;
     // if (loop->epoll_fd < 0) [[unlikely]] return ("epoll_create1 failed");
 
     // Listening socket
-    std::optional<const char*> listen_err = loop->setup_listen_socket();
+    std::optional<const char*> listen_err = loop.setup_listen_socket();
     errs |= int(bool(listen_err)) << count++;
     // if (listen_err) return ("listen socket could not be set up");
-    std::optional<const char*> register_err = loop->register_fd(loop->listen_fd, EPOLLIN | EPOLLET, EpollContextKind::Listen);
+    std::optional<const char*> register_err = loop.register_fd(loop->listen_fd, EPOLLIN | EPOLLET, EpollContextKind::Listen);
     // if (register_err) return (
     //     std::format("error initializing event loop; listen fd registration failed:\n{}\n", register_err.value())
     // );
     errs |= int(bool(register_err)) << count++;
-    loop->listen_epoll_events = EPOLLIN | EPOLLET;
+    loop.listen_epoll_events = EPOLLIN | EPOLLET;
 
     // Cross-thread event fd
-    loop->event_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    errs |= (loop->event_fd < 0) << count++;
-    // if (loop->event_fd < 0) return ("eventfd failed");
-    register_err = loop->register_fd(loop->event_fd, EPOLLIN | EPOLLET, EpollContextKind::Wake);
-    errs |= int(bool(register_err)) << count++;
-    // if (register_err) return (
-    //     std::format("error initializing event loop; event fd registration failed:\n{}\n", register_err.value())
-    // );
-    if (errs != 0) [[unlikely]] {
-        return "error initializing fds\n";
-    }
+    loop.event_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (loop.event_fd < 0) return ("eventfd failed");
+    register_err = loop.register_fd(loop->event_fd, EPOLLIN | EPOLLET, EpollContextKind::Wake);
+    if (register_err) return (
+        std::format("error initializing event loop; event fd registration failed:\n{}\n", register_err.value())
+    );
 
     return {};
 }
@@ -303,28 +301,34 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
     uint8_t errs{0};
     uint8_t count{0};
     addrinfo* res = nullptr;
-    std::string port_str = std::to_string(SERVER_PORT);
-    errs |= (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
-    // if (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
-    //     return ("getaddrinfo failed");
-    // }
+    const std::string port_str = std::to_string(SERVER_PORT);
+	if constexpr (LOOPBACK) {
+		#ifdef DEBUG
+		std::cout << "binding listen socket to " << INIT_CLUSTER[node_id].c_str() << "\n";
+		#endif
+        errs |= (::getaddrinfo(INIT_CLUSTER[node_id].c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
+	}
+	if constexpr (!LOOPBACK) {
+		errs |= (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
+	}
+    if (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
+        return ("getaddrinfo failed");
+    }
 
-    if constexpr (T == TCP) {
-        listen_fd = ::socket(res->ai_family, res->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, res->ai_protocol);
-    }
-    if constexpr (T == UDP) {
-        listen_fd = ::socket(res->ai_family, res->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, res->ai_protocol);
-    }
+	listen_fd = ::socket(res->ai_family, res->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, res->ai_protocol);
     errs |= (listen_fd < 0) << count++;
-    // if (listen_fd < 0) [[unlikely]] return ("socket failed");
 
     int yes = 1;
     // SO_REUSEPORT allows for kernel load balancing of incoming requests
-    ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+	if constexpr (!LOOPBACK) {
+		::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+	}
     ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
     if constexpr (SOCKET_TYPE == TCP) {
         ::setsockopt(listen_fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
     }
+	
     // TODO: tune the send/receive buffer size
     if constexpr (SOCKET_TYPE == UDP) {
         const auto send_size = RESP_SIZE + sizeof(RESP_SIZE) + sizeof(RpcKind);
@@ -333,13 +337,29 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
         ::setsockopt(listen_fd, SOL_SOCKET, SO_RCVBUF, &rcv_size, sizeof(rcv_size));
     }
 
-    addrinfo* p = nullptr;
-    for (p = res; p; p = p->ai_next) {
-        if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
-    }
+	if (LOOPBACK) {
+		addrinfo* p = nullptr;
+		for (p = res; p; p = p->ai_next) {
+			if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
+			#ifdef DEBUG
+			char ipstr[46];
+			sockaddr_in* sin = (struct sockaddr_in *)p->ai_addr;
+			inet_ntop(AF_INET, &sin->sin_addr, ipstr, 46);
+			std::cout << "bind address is " << ipstr << "\n"; 
+            #endif
+		}
 
-    errs |= (!p) << count++;
-    // if (!p) { ::close(listen_fd); return ("bind failed"); }
+		errs |= (!p) << count++;
+	}
+
+	if (!LOOPBACK) {
+		addrinfo* p = nullptr;
+		for (p = res; p; p = p->ai_next) {
+			if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
+		}	
+
+		errs |= (!p) << count++;
+	}
 
     if (errs != 0) [[unlikely]] {
         if (listen_fd > 0) ::close(listen_fd);

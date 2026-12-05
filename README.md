@@ -47,10 +47,8 @@ This implementation is intended to incur lower latency by applying various archi
 Jetski is not currently supported on macOS or Windows.
 
 ## Configuration
-A configuration file template is defined in config.hpp.example. For the library to work, there must be a `config.hpp` file on every node in the cluster. The value of a particular configuration variable doesn't need to be consistent across every node unless otherwise stated.
-```
-cp config.hpp.example config.hpp
-```
+A configuration file template is defined in config.hpp. For the library to work, there must be a `config.hpp` file on every node in the cluster. The value of a particular configuration variable doesn't need to be consistent across every node unless otherwise stated below.
+
 ### Raft Parameters
 The following parameters must be explicitly configured:
 - `BASE_CLUSTER_SIZE` - the number of nodes in the initial cluster configuration, including the node this is running on. Should be the same across every node's config file. Must be >= 1.
@@ -62,6 +60,8 @@ The following parameters must be explicitly configured:
 - `MY_ID` - the logical ID of the node this is being ran on. Must be unique across every node, and must be dense (i.e. 0,1,... BASE_CLUSTER_SIZE-1) and not sparse. Must be >= 0.
 
 - `CMD_SIZE` - Each log entry contains a term number and a byte-array command of fixed size `CMD_SIZE`. Adjust this based on your application state and the log entries that are used to modify it.
+
+Each node must be supplied its ID at runtime (for example, via a command line argument). IDs must be unique across every node, and must be dense (i.e. 0,1,... BASE_CLUSTER_SIZE-1) and not sparse. IDs must be >= 0.
 
 ### Other Parameters
 The following parameters can optionally be tuned for your system or for potentially better performance:
@@ -97,6 +97,7 @@ The following parameters can optionally be tuned for your system or for potentia
 
 - `FLUSH_INTERVAL_MS` - the period (in milliseconds) for which the log file and snapshot file should be fflushed and fsynced to disk. Longer intervals incur less performance overhead at the cost of potential data loss in the event that a node crashes. Shorter intervals incur more latency, but have less potential for data loss. Recommended to be >= 1000.
 
-- `{LOG, SNAPSHOT, SNAPSHOT_TMP, STATE_MACHINE, STATE_MACHINE_TMP}_FILE_PATH` - file paths for the relevant files for persistence and replication. This includes temporary files that are used for atomic renames.
+- `{LOG, SNAPSHOT, STATE_MACHINE}_FILE_PATH` - file paths for the relevant files for persistence and replication.
 
 ## Usage
+While nodes are intended to run on separate machines for fault tolerance, they can also run as multiple processes on a single machine, as long as the IP addresses in `config.hpp` are loopback addresses (i.e. they must start with `127.0.0`).
