@@ -210,17 +210,17 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>& n, ELNode
 
         uint64_t err{0}; // TODO: what happens if the # of event loops causes the number of errors to exceed 64?
         int shift = -1;
-        auto res = n->register_fd(n->event_fd_, EPOLLIN | EPOLLET);
+        auto res = n.register_fd(n.event_fd_, EPOLLIN | EPOLLET);
         err |= int(bool(res)) << ++shift;
-        res = n->register_fd(n->election_timeout_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.election_timeout_fd_, EPOLLIN | EPOLLET);
         err |= int(bool(res)) << ++shift;
-        res = n->register_fd(n->heartbeat_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.heartbeat_fd_, EPOLLIN | EPOLLET);
         err |= int(bool(res)) << ++shift;
-        res = n->register_fd(n->flush_fd_, EPOLLIN | EPOLLET);
+        res = n.register_fd(n.flush_fd_, EPOLLIN | EPOLLET);
         err |= int(bool(res)) << ++shift;
 
-        std::optional<const char*> set_election_timer_err = n->set_timer(n->election_timeout_fd_, n->election_timeout_secs_, n->election_timeout_nsecs_);
-        std::optional<const char*> set_flush_timer_err = n->set_timer_periodic(n->flush_fd_, n->flush_period_secs_, n->flush_period_nsecs_);
+        std::optional<const char*> set_election_timer_err = n.set_timer(n.election_timeout_fd_, n.election_timeout_secs_, n.election_timeout_nsecs_);
+        std::optional<const char*> set_flush_timer_err = n.set_timer_periodic(n.flush_fd_, n.flush_period_secs_, n.flush_period_nsecs_);
         err |= int(bool(set_election_timer_err)) << ++shift;
         err |= int(bool(set_flush_timer_err)) << ++shift;
 
@@ -1018,7 +1018,8 @@ inline void Node<A,C,R>::iterate_node_ids(auto&& callback) {
     }
 }
 
-inline void Node::print_cluster() {
+template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
+inline void Node<A,C,R>::print_cluster() {
     std:: cout << "current cluster: " << my_id_ << ", ";
     iterate_node_ids([](size_t id){ // iterates through online (reachable) nodes only
         std::cout << id << ", ";

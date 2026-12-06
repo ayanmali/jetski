@@ -178,7 +178,7 @@ inline std::optional<std::string> EventLoop<T>::CreateEventLoop(EventLoop& loop,
     std::optional<const char*> listen_err = loop.setup_listen_socket();
     errs |= int(bool(listen_err)) << count++;
     // if (listen_err) return ("listen socket could not be set up");
-    std::optional<const char*> register_err = loop.register_fd(loop->listen_fd, EPOLLIN | EPOLLET, EpollContextKind::Listen);
+    std::optional<const char*> register_err = loop.register_fd(loop.listen_fd, EPOLLIN | EPOLLET, EpollContextKind::Listen);
     // if (register_err) return (
     //     std::format("error initializing event loop; listen fd registration failed:\n{}\n", register_err.value())
     // );
@@ -188,7 +188,7 @@ inline std::optional<std::string> EventLoop<T>::CreateEventLoop(EventLoop& loop,
     // Cross-thread event fd
     loop.event_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (loop.event_fd < 0) return ("eventfd failed");
-    register_err = loop.register_fd(loop->event_fd, EPOLLIN | EPOLLET, EpollContextKind::Wake);
+    register_err = loop.register_fd(loop.event_fd, EPOLLIN | EPOLLET, EpollContextKind::Wake);
     if (register_err) return (
         std::format("error initializing event loop; event fd registration failed:\n{}\n", register_err.value())
     );
