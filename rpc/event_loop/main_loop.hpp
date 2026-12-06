@@ -3,14 +3,10 @@
 
 template <SocketType T>
 inline std::optional<std::string> EventLoop<T>::Run() {
-    #ifdef DEBUG
-    std::cout << "starting event loop with id " << this_id << "\n";
-    #endif
+    log(std::format("starting event loop with id {}\n", this_id));
     epoll_event evs[EPOLL_BATCH];
     while (!stopped.load(std::memory_order_acquire)) {
-        #ifdef DEBUG
-        std::cout << "---\nwaiting for events...\n";
-        #endif
+        log("---\nwaiting for events...\n");
         int n = ::epoll_wait(epoll_fd, evs, EPOLL_BATCH, -1);
 
         if (n < 0) [[unlikely]] {
@@ -19,25 +15,19 @@ inline std::optional<std::string> EventLoop<T>::Run() {
         }
 
         // loop over all ready FDs
-        #ifdef DEBUG
-        std::cout << "Networking thread - found " << n << " ready fds\n";
-        #endif
+        log(std::format("Networking thread - found {} ready fds\n", n));
 
         for (int i = 0; i < n; ++i) {
             const uint64_t ctx = evs[i].data.u64;
             const EpollContextKind kind = static_cast<EpollContextKind>(ctx >> 56);
 
             const uint32_t e = evs[i].events;
-            #ifdef DEBUG
-            std::cout << i << "th fd:\n";
-            #endif
+            log(std::format("{}th fd:\n", i));
 
             switch (kind) {
                 case EpollContextKind::Listen: {
                     if constexpr (T == TCP) {
-                        #ifdef DEBUG
-                        std::cout << "accepting new client connection\n";
-                        #endif
+                        log("accepting new client connection\n");
                         std::optional<const char*> accept_err = Accept();
                         if (accept_err) [[unlikely]] {
                             return std::format(
@@ -76,9 +66,7 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                                 }
 
                                 for (int k = 0; k < nmsgs; ++k) {
-                                    #ifdef DEBUG
-                                    std::cout << "found client message (UDP)\n";
-                                    #endif
+                                    log("found client message (UDP)\n");
                                     if (msgs[k].msg_hdr.msg_flags & MSG_TRUNC) {
                                         continue; // TODO: handle truncation
                                     }
@@ -152,9 +140,7 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                                 std::optional<const char*> modify_err =
                                     modify_listener_interest(listen_epoll_events & ~EPOLLOUT);
                                 if (modify_err) [[unlikely]] {
-                                    #ifdef DEBUG
-                                    std::cout << modify_err.value() << "\n";
-                                    #endif
+                                    log(std::format("{}\n", modify_err.value()));
                                 }
                             }
                         }
@@ -163,9 +149,7 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                 }
 
                 case EpollContextKind::Wake: {
-                    #ifdef DEBUG
-                    std::cout << "event fd awakened\n";
-                    #endif
+                    log("event fd awakened\n");
                     std::optional<std::string> on_event_fd_err = OnEventFd();
                     if (on_event_fd_err) [[unlikely]] {
                         return (std::format(
@@ -179,43 +163,33 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                 case EpollContextKind::Peer: {
                     PeerConn<T>& p = peer_id_to_conn[ctx & 0xFFFFFFFF];
                     if (e & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) [[unlikely]] {
-                        #ifdef DEBUG
-                        std::cout << "event loop received epoll error ";
+                        log(std::format("event loop received epoll error "));
                         if (e & EPOLLERR) {
-                            std::cout << "EPOLLERR";
+                            log("EPOLLERR");
                         }
                         else if (e & EPOLLHUP) {
-                            std::cout << "EPOLLHUP";
+                            log("EPOLLHUP");
                         }
                         else if (e & EPOLLRDHUP) {
-                            std::cout << "EPOLLRDHUP";
+                            log("EPOLLRDHUP");
                         }
-                        std::cout << " for peer " << p.peer_id << "; disconnecting peer\n";
-                        #endif
+                        log(std::format(" for peer {}; disconnecting peer\n", p.peer_id));
                         DropPeer(p);
                         break;
                     }
                     if (e & EPOLLIN) {
-                        #ifdef DEBUG
-                        std::cout << "obtained reply from peer " << p.peer_id << "\n";
-                        #endif
+                        log(std::format("obtained reply from peer {}\n", p.peer_id));
                         std::optional<const char*> readable_err = OnPeerReadable(p);
                         if (readable_err) [[unlikely]] {
-                            #ifdef DEBUG
-                            std::cout << "failed to read incoming peer reply:\n" << readable_err.value() << "\n";
-                            #endif
+                            log(std::format("failed to read incoming peer reply:\n{}\n", readable_err.value()));
                             break;
                         }
                     }
                     if (e & EPOLLOUT) {
-                        #ifdef DEBUG
-                        std::cout << "ready to send RPC to peer " << p.peer_id << "\n";
-                        #endif
+                        log(std::format("ready to send RPC to peer {}\n", p.peer_id));
                         std::optional<const char*> writable_err = OnPeerWritable(p);
                         if (writable_err) [[unlikely]] {
-                            #ifdef DEBUG
-                            std::cout << "failed to write RPC to peer socket:\n" << writable_err.value() << "\n";
-                            #endif
+                            log(std::format("failed to write RPC to peer socket:\n{}\n", writable_err.value()));
                             break;
                         }
                     }
@@ -229,42 +203,32 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                         if (!client_data.client_ip_to_conn.contains(client_data.client_fd_to_ip[client_fd])) break;
                         ClientConn<TCP>* c = client_data.client_ip_to_conn[client_data.client_fd_to_ip[client_fd]];
                         if (e & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) [[unlikely]] {
-                            #ifdef DEBUG
-                            std::cout << "epoll error found for client " << c->client_ip_addr << ":";
+                            log(std::format("epoll error found for client {}:", c->client_ip_addr));
                             if (e & EPOLLERR) {
-                                std::cout << "EPOLLERR\n";
+                                log("EPOLLERR\n");
                             }
                             else if (e & EPOLLHUP) {
-                                std::cout << "EPOLLHUP\n";
+                                log("EPOLLHUP\n");
                             }
                             else if (e & EPOLLRDHUP) {
-                                std::cout << "EPOLLRDHUP\n";
+                                log("EPOLLRDHUP\n");
                             }
-                            #endif
                             CloseClient(c);
                             break;
                         }
                         if (e & EPOLLIN) {
-                            #ifdef DEBUG
-                            std::cout << "new client message from client with ip " << c->client_ip_addr << "\n";
-                            #endif
+                            log(std::format("new client message from client with ip {}\n", c->client_ip_addr));
                             std::optional<const char*> readable_err = OnClientReadable(c);
                             if (readable_err) [[unlikely]] {
-                                #ifdef DEBUG
-                                std::cout << "failed to read incoming client message from client with ip " << c->client_ip_addr << ":\n" << readable_err.value() << "\n";
-                                #endif
+                                log(std::format("failed to read incoming client message from client with ip {}:\n{}\n", c->client_ip_addr, readable_err.value()));
                                 break;
                             }
                         }
                         if (e & EPOLLOUT) {
-                            #ifdef DEBUG
-                            std::cout << "ready to send reply to client with ip " << c->client_ip_addr << "\n";
-                            #endif
+                            log(std::format("ready to send reply to client with ip {}\n", c->client_ip_addr));
                             std::optional<const char*> writable_err = OnClientWritable(c);
                             if (writable_err) [[unlikely]] {
-                                #ifdef DEBUG
-                                std::cout << "failed to write to client socket:\n" << writable_err.value() << "\n";
-                                #endif
+                                log(std::format("failed to write to client socket:\n{}\n", writable_err.value()));
                                 break;
                             }
                         }
@@ -277,10 +241,8 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                     const TimerKind subtype = static_cast<TimerKind>((ctx >> 48) & 0xFF);
 
                     if (e & EPOLLIN) {
-                        #ifdef DEBUG
-                        const char* __restrict kind_name[] = {"AE", "RV", "IS"};
-                        std::cout << kind_name[static_cast<uint8_t>(subtype)] << " timer fired for peer " << p.peer_id << "\n";
-                        #endif
+						std::string_view kind_name[] = {"AE", "RV", "IS"};
+                        log(std::format("{} timer fired for peer {}\n", kind_name[static_cast<uint8_t>(subtype)], p.peer_id));
                         std::optional<const char*> timer_err;
                         switch (subtype) {
                             case TimerKind::AE: timer_err = OnPeerAERPCTimeout(p);     break;
@@ -288,10 +250,7 @@ inline std::optional<std::string> EventLoop<T>::Run() {
                             case TimerKind::IS: timer_err = OnPeerISRPCTimeout(p);     break;
                         }
                         if (timer_err) [[unlikely]] {
-                            #ifdef DEBUG
-                            std::cout << "failed to handle " << kind_name[static_cast<uint8_t>(subtype)]
-                                      << " timer for peer " << p.peer_id << ":\n" << timer_err.value() << "\n";
-                            #endif
+                            log(std::format("failed to handle {} timer for peer {}:\n{}\n", kind_name[static_cast<uint8_t>(subtype)], p.peer_id, timer_err.value()));
                             break;
                         }
                     }

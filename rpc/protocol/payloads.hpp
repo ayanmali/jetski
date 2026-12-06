@@ -4,6 +4,7 @@ RPC request/response payload structs.
 */
 #include "../../queues/spsc.hpp"
 #include "../../queues/mpsc.hpp"
+#include "../../debug.hpp"
 #include <cstdio>
 #include <cstring>
 #include <variant>
@@ -41,7 +42,7 @@ struct LogEntry {
     LogEntry() : data_{} {};
     LogEntry(uint32_t term) : data_{}, term(term) {};
     LogEntry(const std::byte* buf, size_t size, uint32_t term) : term(term) {
-        assert(size <= CMD_SIZE);
+        dassert(size <= CMD_SIZE, "log entry size exceeds CMD_SIZE");
         std::memcpy(data_, buf, size);
     };
 };

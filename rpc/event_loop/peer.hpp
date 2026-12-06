@@ -7,9 +7,6 @@
 #include <netinet/tcp.h>
 #include <sys/timerfd.h>
 #include <format>
-#ifdef DEBUG
-#include <iostream>
-#endif
 
 template <SocketType T>
 inline std::optional<const char*> EventLoop<T>::modify_peer_interest(PeerConn<T>& __restrict p, uint32_t events) {
@@ -36,9 +33,7 @@ inline std::optional<std::string> EventLoop<T>::AddPeer(NodeID id, IPAddr ip_add
     p.peer_id = id;
     std::optional<std::string> connect_err = StartConnect(p);
     if (connect_err) [[unlikely]] {
-        #ifdef DEBUG
-        std::cout << "error adding peer " << id << " (ip address = " << ip_addr << ") to configuration: " << connect_err.value() << "\n";
-        #endif
+        log(std::format("error adding peer {} (ip address = {}) to configuration: {}\n", id, ip_addr, connect_err.value()));
         return std::format(
             "Failed to add peer:\n{}\n", connect_err.value()
         );
@@ -47,9 +42,7 @@ inline std::optional<std::string> EventLoop<T>::AddPeer(NodeID id, IPAddr ip_add
 }
 template <>
 inline std::optional<std::string> EventLoop<TCP>::StartConnect(PeerConn<TCP>& p) {
-    #ifdef DEBUG
-    std::cout << "attempting to connect to peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("attempting to connect to peer {}\n", p.peer_id));
     addrinfo hints{};
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -130,9 +123,7 @@ inline std::optional<std::string> EventLoop<TCP>::StartConnect(PeerConn<TCP>& p)
         );
     }
 
-    #ifdef DEBUG
-    std::cout << "finished connecting: peer " << p.peer_id << " socket state = " << static_cast<int>(p.state) << "\n";
-    #endif
+    log(std::format("finished connecting: peer {} socket state = {}\n", p.peer_id, static_cast<int>(p.state)));
 
     ::freeaddrinfo(res);
     return {};
@@ -140,9 +131,7 @@ inline std::optional<std::string> EventLoop<TCP>::StartConnect(PeerConn<TCP>& p)
 
 template <>
 inline std::optional<std::string> EventLoop<UDP>::StartConnect(PeerConn<UDP>& p) {
-    #ifdef DEBUG
-    std::cout << "attempting to connect to peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("attempting to connect to peer {}\n", p.peer_id));
     addrinfo hints{};
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
@@ -225,9 +214,7 @@ inline std::optional<std::string> EventLoop<UDP>::StartConnect(PeerConn<UDP>& p)
             p.peer_id
         );
     }
-    #ifdef DEBUG
-    std::cout << "finished connecting to peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("finished connecting to peer {}\n", p.peer_id));
 
     ::freeaddrinfo(res);
     return {};
@@ -235,9 +222,7 @@ inline std::optional<std::string> EventLoop<UDP>::StartConnect(PeerConn<UDP>& p)
 
 template <>
 inline std::optional<const char*> EventLoop<TCP>::OnPeerReadable(PeerConn<TCP>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "peer " << p.peer_id << " readable\n";
-    #endif
+    log(std::format("peer {} readable\n", p.peer_id));
 
     size_t end = p.rbuf_offset;
     for (;;) {
@@ -262,9 +247,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnPeerReadable(PeerConn<TCP>& 
         if (std::holds_alternative<const char*>(result)) break;
         parsed += frame_size;
 
-        #ifdef DEBUG
-        std::cout << "passing reply from peer " << p.peer_id << " back to node\n";
-        #endif
+        log(std::format("passing reply from peer {} back to node\n", p.peer_id));
         post_node_inbox(std::move(std::get<NodeMessage>(result)));
     }
     p.rbuf_offset = end - parsed;
@@ -274,9 +257,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnPeerReadable(PeerConn<TCP>& 
 
 template <>
 inline std::optional<const char*> EventLoop<UDP>::OnPeerReadable(PeerConn<UDP>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "peer " << p.peer_id << " readable\n";
-    #endif
+    log(std::format("peer {} readable\n", p.peer_id));
 
     struct msghdr msg = {0};
     struct iovec iov[1];
@@ -312,9 +293,7 @@ inline std::optional<const char*> EventLoop<UDP>::OnPeerReadable(PeerConn<UDP>& 
     auto result = parse_rbuf(p.rbuf + sizeof(msg_len), msg_len, p.timer_fds);
     if (std::holds_alternative<const char*>(result)) return std::get<const char*>(result);
 
-    #ifdef DEBUG
-    std::cout << "passing reply from peer " << p.peer_id << " back to node\n";
-    #endif
+    log(std::format("passing reply from peer {} back to node\n", p.peer_id));
     post_node_inbox(std::move(std::get<NodeMessage>(result)));
 
     return {};
@@ -322,9 +301,7 @@ inline std::optional<const char*> EventLoop<UDP>::OnPeerReadable(PeerConn<UDP>& 
 
 template <>
 inline std::optional<const char*> EventLoop<TCP>::OnPeerWritable(PeerConn<TCP>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "peer " << p.peer_id << " writable\n";
-    #endif
+    log(std::format("peer {} writable\n", p.peer_id));
 
     if (p.state == PeerConn<TCP>::State::Connecting) {
         int err = 0;
@@ -334,9 +311,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnPeerWritable(PeerConn<TCP>& 
             return "error attempting to write to peer socket\n";
         }
         p.state = PeerConn<TCP>::State::Connected;
-        #ifdef DEBUG
-        std::cout << "Set peer " << p.peer_id << " fd to Connected\n";
-        #endif
+        log(std::format("Set peer {} fd to Connected\n", p.peer_id));
         std::optional<const char*> modify_err = modify_peer_interest(p, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
         if (modify_err) [[unlikely]] {
             return modify_err;
@@ -386,9 +361,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnPeerWritable(PeerConn<TCP>& 
 
 template <>
 inline std::optional<const char*> EventLoop<UDP>::OnPeerWritable(PeerConn<UDP>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "peer " << p.peer_id << " writable\n";
-    #endif
+    log(std::format("peer {} writable\n", p.peer_id));
 
     itimerspec spec{};
     spec.it_value.tv_sec  = rpc_timeout_sec;
@@ -431,9 +404,7 @@ inline std::optional<const char*> EventLoop<UDP>::OnPeerWritable(PeerConn<UDP>& 
 
 template <SocketType T>
 inline std::optional<const char*> EventLoop<T>::OnPeerAERPCTimeout(PeerConn<T>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "AE timeout timer fired for peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("AE timeout timer fired for peer {}\n", p.peer_id));
     if (p.timer_fds.get_ae_timeout() == -1) return {};
     uint64_t expirations = 0;
     ssize_t n = ::read(p.timer_fds.get_ae_timeout(), &expirations, sizeof(expirations));
@@ -448,9 +419,7 @@ inline std::optional<const char*> EventLoop<T>::OnPeerAERPCTimeout(PeerConn<T>& 
 
 template <SocketType T>
 inline std::optional<const char*> EventLoop<T>::OnPeerRVRPCTimeout(PeerConn<T>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "RV timeout timer fired for peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("RV timeout timer fired for peer {}\n", p.peer_id));
     if (p.timer_fds.get_rv_timeout() == -1) return {};
     uint64_t expirations = 0;
     ssize_t n = ::read(p.timer_fds.get_rv_timeout(), &expirations, sizeof(expirations));
@@ -465,9 +434,7 @@ inline std::optional<const char*> EventLoop<T>::OnPeerRVRPCTimeout(PeerConn<T>& 
 
 template <SocketType T>
 inline std::optional<const char*> EventLoop<T>::OnPeerISRPCTimeout(PeerConn<T>& __restrict p) {
-    #ifdef DEBUG
-    std::cout << "IS timeout timer fired for peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("IS timeout timer fired for peer {}\n", p.peer_id));
     if (p.timer_fds.get_is_timeout() == -1) return {};
     uint64_t expirations = 0;
     ssize_t n = ::read(p.timer_fds.get_is_timeout(), &expirations, sizeof(expirations));
@@ -482,9 +449,7 @@ inline std::optional<const char*> EventLoop<T>::OnPeerISRPCTimeout(PeerConn<T>& 
 
 template <SocketType T>
 inline void EventLoop<T>::DropPeer(PeerConn<T>& p) {
-    #ifdef DEBUG
-    std::cout << "Dropping peer " << p.peer_id << "\n";
-    #endif
+    log(std::format("Dropping peer {}\n", p.peer_id));
     if (p.fd >= 0) {
         ::epoll_ctl(epoll_fd, EPOLL_CTL_DEL, p.fd, nullptr);
         ::close(p.fd);
@@ -528,14 +493,12 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(AppendEntriesReqPa
     if (payload.dest_id < 0 || payload.dest_id >= peer_id_to_conn.size() || !peer_id_to_conn[payload.dest_id]) [[unlikely]] {
         return {};
     }
-    #ifdef DEBUG
-    std::cout << "Posting AE RPC to outbound queue for node " << payload.dest_id << "\n";
-    std::cout << "payload term = " << payload.term << "\n";
-    std::cout << "payload prev log index = " << payload.prev_log_idx << "\n";
-    std::cout << "payload prev log term = " << payload.prev_log_term << "\n";
-    std::cout << "payload leader commit = " << payload.leader_commit << "\n";
-    std::cout << "payload entries_len = " << payload.entries_len << "\n";
-    #endif
+    log(std::format("Posting AE RPC to outbound queue for node {}\n", payload.dest_id));
+    log(std::format("payload term = {}\n", payload.term));
+    log(std::format("payload prev log index = {}\n", payload.prev_log_idx));
+    log(std::format("payload prev log term = {}\n", payload.prev_log_term));
+    log(std::format("payload leader commit = {}\n", payload.leader_commit));
+    log(std::format("payload entries_len = {}\n", payload.entries_len));
     PeerConn<T>& p = peer_id_to_conn[payload.dest_id];
 
     if constexpr (T == TCP) {
@@ -554,9 +517,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(AppendEntriesReqPa
     writer.serialize(payload);
     p.wbuf_size += total_size;
 
-    #ifdef DEBUG
-    std::cout << "p.wbuf_size = " << p.wbuf_size << "\n";
-    #endif
+    log(std::format("p.wbuf_size = {}\n", p.wbuf_size));
 
     if (p.state == PeerConn<T>::State::Connected) {
         std::optional<const char*> modify_err = modify_peer_interest(p, p.epoll_events | EPOLLOUT);
@@ -576,9 +537,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(RequestVoteReqPayl
     if (payload.dest_id < 0 || payload.dest_id >= peer_id_to_conn.size() || !peer_id_to_conn[payload.dest_id]) [[unlikely]]  {
         return {};
     }
-    #ifdef DEBUG
-    std::cout << "Posting RV RPC to outbound queue for node " << payload.dest_id << "\n";
-    #endif
+    log(std::format("Posting RV RPC to outbound queue for node {}\n", payload.dest_id));
     PeerConn<T>& p = peer_id_to_conn[payload.dest_id];
 
     if constexpr (T == TCP) {
@@ -597,9 +556,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(RequestVoteReqPayl
     writer.serialize(payload);
     p.wbuf_size += total_size;
 
-    #ifdef DEBUG
-    std::cout << "p.wbuf_size = " << p.wbuf_size << "\n";
-    #endif
+    log(std::format("p.wbuf_size = {}\n", p.wbuf_size));
 
     if (p.state == PeerConn<T>::State::Connected) {
         std::optional<const char*> modify_err = modify_peer_interest(p, p.epoll_events | EPOLLOUT);
@@ -619,9 +576,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(InstallSnapshotReq
     if (payload.dest_id < 0 || payload.dest_id >= peer_id_to_conn.size() || !peer_id_to_conn[payload.dest_id]) [[unlikely]] {
         return {};
     }
-    #ifdef DEBUG
-    std::cout << "Posting IS RPC to outbound queue for node " << payload.dest_id << "\n";
-    #endif
+    log(std::format("Posting IS RPC to outbound queue for node {}\n", payload.dest_id));
     PeerConn<T>& p = peer_id_to_conn[payload.dest_id];
 
     if constexpr (T == TCP) {
@@ -640,9 +595,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(InstallSnapshotReq
     writer.serialize(payload);
     p.wbuf_size += total_size;
 
-    #ifdef DEBUG
-    std::cout << "p.wbuf_size = " << p.wbuf_size << "\n";
-    #endif
+    log(std::format("p.wbuf_size = {}\n", p.wbuf_size));
 
     if (p.state == PeerConn<T>::State::Connected) {
         std::optional<const char*> modify_err = modify_peer_interest(p, p.epoll_events | EPOLLOUT);
@@ -662,9 +615,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(ForwardLeaderMsg& 
     if (payload.dest_id < 0 || payload.dest_id >= peer_id_to_conn.size() || !peer_id_to_conn[payload.dest_id]) [[unlikely]] {
         return {};
     }
-    #ifdef DEBUG
-    std::cout << "Posting FL RPC to outbound queue for node " << payload.dest_id << "\n";
-    #endif
+    log(std::format("Posting FL RPC to outbound queue for node {}\n", payload.dest_id));
     PeerConn<T>& p = peer_id_to_conn[payload.dest_id];
 
     if constexpr (T == TCP) {
@@ -683,9 +634,7 @@ inline std::optional<std::string> EventLoop<T>::post_inflight(ForwardLeaderMsg& 
     writer.serialize(payload);
     p.wbuf_size += total_size;
 
-    #ifdef DEBUG
-    std::cout << "p.wbuf_size = " << p.wbuf_size << "\n";
-    #endif
+    log(std::format("p.wbuf_size = {}\n", p.wbuf_size));
 
     if (p.state == PeerConn<T>::State::Connected) {
         std::optional<const char*> modify_err = modify_peer_interest(p, p.epoll_events | EPOLLOUT);

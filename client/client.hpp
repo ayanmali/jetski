@@ -2,11 +2,9 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
+#include "../debug.hpp"
 #include "../rpc/protocol/payloads.hpp"
 #include "../core/node.hpp"
-#ifdef DEBUG
-#include <iostream>
-#endif
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 struct RaftClient {
@@ -43,9 +41,7 @@ inline RaftClient<A,C,R>::~RaftClient() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void RaftClient<A,C,R>::AppendCommands(const std::vector<const std::byte*>& commands) {
-    #ifdef DEBUG
-    std::cout << "client request to append commands\n";
-    #endif
+	log("client request to append commands\n");
     size_t sent{0};
     while (sent < commands.size()) {
         size_t to_send = std::min(MAX_ENTRIES, commands.size() - sent);
@@ -65,8 +61,8 @@ inline void RaftClient<A,C,R>::AppendCommands(const std::vector<const std::byte*
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void RaftClient<A,C,R>::AppendCommands(const std::byte (&commands)[MAX_ENTRIES][CMD_SIZE], size_t num_commands) {
-    assert(num_commands <= MAX_ENTRIES);
-    assert(num_commands > 0);
+    dassert(num_commands <= MAX_ENTRIES, "num_commands exceeds MAX_ENTRIES");
+    dassert(num_commands > 0, "num_commands is non-positive");
 
     AppendClientReq req{.num_commands = std::min(MAX_ENTRIES, num_commands)};
     std::memcpy(req.commands, commands, req.num_commands * CMD_SIZE);
@@ -80,9 +76,7 @@ inline void RaftClient<A,C,R>::AppendCommands(const std::byte (&commands)[MAX_EN
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void RaftClient<A,C,R>::ReadState(FILE* out) {
-    #ifdef DEBUG
-    std::cout << "Client request to read state\n";
-    #endif
+	log("Client request to read state\n");
     bool done = false;
     while (!done) {
         done = ci_.PushOne(ReadStateClientReq{out});
@@ -95,9 +89,7 @@ inline void RaftClient<A,C,R>::Start() {
     node_thread_ = std::thread([&node_r = node_]() {
 		std::optional<std::string> err = node_r.MainLoop();
         if (err) {
-            #ifdef DEBUG
-            std::cout << "Raft node crashed: " << err.value() << "\n";
-            #endif
+			log(std::format("Raft node crashed: {}\n", err.value()));
         }
         return err;
     });

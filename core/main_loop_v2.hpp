@@ -1,5 +1,7 @@
 #pragma once
 #include "./node.hpp"
+#include "../debug.hpp"
+#include <format>
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
 
@@ -8,39 +10,35 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
     wake_armed_.store(false, std::memory_order_release);
     // drain the inbox, handle messages accordingly
     auto el_handler = [&leader_contact, this](NodeMessage&& message) -> std::optional<std::string> {
-        #ifdef DEBUG
-        std::cout << "draining event loop messages...\n";
-        #endif
+        log("draining event loop messages...\n");
         std::optional<std::string> err = std::visit([this, &message, &leader_contact](auto&& payload) -> std::optional<std::string> {
             using T = std::decay_t<decltype(payload)>;
 
             /* Handlers */
 
             if constexpr (std::is_same_v<T, AppendEntriesReqPayload>) {
-                #ifdef DEBUG
-                std::cout << "found AE RPC from node " << payload.leader_id << "\n";
-                std::cout << "state_ = " << static_cast<int>(state_) << "\n";
-                std::cout << "payload term = " << payload.term << "\n";
-                std::cout << "current term = " << current_term_ << "\n";
-                std::cout << "entries_len = " << payload.entries_len << "\n";
-                std::cout << "prev log index = " << payload.prev_log_idx << "\n";
-                std::cout << "prev log term = " << payload.prev_log_term << "\n";
-                std::cout << "commit index = " << payload.leader_commit << "\n";
-                std::cout << "log size = " << log_.size() << "\n";
+                log(std::format("found AE RPC from node {}\n", payload.leader_id));
+                log(std::format("state_ = {}\n", static_cast<int>(state_)));
+                log(std::format("payload term = {}\n", payload.term));
+                log(std::format("current term = {}\n", current_term_));
+                log(std::format("entries_len = {}\n", payload.entries_len));
+                log(std::format("prev log index = {}\n", payload.prev_log_idx));
+                log(std::format("prev log term = {}\n", payload.prev_log_term));
+                log(std::format("commit index = {}\n", payload.leader_commit));
+                log(std::format("log size = {}\n", log_.size()));
 
-                std::cout << "next indexes: ";
+                log("next indexes: ");
                 for (auto n : next_indexes_) {
-                    std::cout << n << ", ";
+                    log(std::format("{}, ", n));
                 }
-                std::cout << "\n";
+                log("\n");
 
-                std::cout << "match indexes: ";
+                log("match indexes: ");
                 for (auto n : match_indexes_) {
-                    std::cout << n << ", ";
+                    log(std::format("{}, ", n));
                 }
-                std::cout << "\n";
+                log("\n");
 
-                #endif
                 IPAddr ip_addr = (payload.client_ip_addr >> 16) & 0xFFFFFFFF;
                 auto& el = loops_[get_loop_idx(payload.leader_id)];
                 add_peer_if_not_exists(payload.leader_id, ip_addr, el);
@@ -51,9 +49,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 // prev_log_idx == base_logical_idx_ - 1 references the last entry covered by the
                 // snapshot, which is validated against base_term_ instead
                 if (current_term_ > payload.term) {
-                    #ifdef DEBUG
-                    std::cout << "rejecting AE RPC: current term > payload term\n";
-                    #endif
+                    log("rejecting AE RPC: current term > payload term\n");
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
@@ -65,9 +61,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 }
 
                 if (payload.prev_log_idx < base_logical_idx_ - 1) {
-                    #ifdef DEBUG
-                    std::cout << "rejecting AE RPC: payload prev log idx < base logical idx - 1\n";
-                    #endif
+                    log("rejecting AE RPC: payload prev log idx < base logical idx - 1\n");
                     send(AppendEntriesRespPayload{
                         .entries_len = 0,
                         .client_ip_addr = payload.client_ip_addr,
@@ -80,9 +74,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
 
                 if (payload.prev_log_idx == base_logical_idx_ - 1) {
                     if (payload.prev_log_term != base_term_) {
-                        #ifdef DEBUG
-                        std::cout << "rejecting AE RPC: payload prev log idx == base logical idx - 1 and payload prev log term != base term\n";
-                        #endif
+                        log("rejecting AE RPC: payload prev log idx == base logical idx - 1 and payload prev log term != base term\n");
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
@@ -95,13 +87,9 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 }
                 else {
                     const size_t log_offset = payload.prev_log_idx - base_logical_idx_;
-                    #ifdef DEBUG
-                    std::cout << "log offset = " << log_offset << "\n";
-                    #endif
+                    log(std::format("log offset = {}\n", log_offset));
                     if (log_offset >= log_.size() || log_[log_offset].term != payload.prev_log_term) {
-                        #ifdef DEBUG
-                        std::cout << "rejecting AE RPC: log offset >= log_size or log[log_offset].term != payload.prev_log_term\n";
-                        #endif
+                        log("rejecting AE RPC: log offset >= log_size or log[log_offset].term != payload.prev_log_term\n");
                         send(AppendEntriesRespPayload{
                             .entries_len = 0,
                             .client_ip_addr = payload.client_ip_addr,
@@ -124,9 +112,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     leader_id_ = payload.leader_id;
                     leader_contact = true;
 
-                    #ifdef DEBUG
-                    std::cout << "accepting AE RPC\n";
-                    #endif
+                    log("accepting AE RPC\n");
                     send(AppendEntriesRespPayload{
                         .entries_len = payload.entries_len,
                         .client_ip_addr = payload.client_ip_addr,
@@ -141,9 +127,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     ? payload.prev_log_idx - base_logical_idx_ + 1
                     : 0;
 
-                #ifdef DEBUG
-                std::cout << "after_prev_offset = " << after_prev_offset << "\n";
-                #endif
+                log(std::format("after_prev_offset = {}\n", after_prev_offset));
                 // if an existing entry conflicts w/ a new one (same index but
                 // different terms), delete the existing entry and all that
                 // follow it. The scan is bounded by BOTH the number of local
@@ -166,11 +150,9 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 // append any entries not already in the log
                 size_t start = log_.size();
                 log_.resize(log_.size() + payload.entries_len - i);
-                #ifdef DEBUG
-                std::cout << "start = " << start << "\n";
-                std::cout << "i = " << i << "\n";
-                std::cout << "new log size = " << log_.size() << "\n";
-                #endif
+                log(std::format("start = {}\n", start));
+                log(std::format("i = {}\n", i));
+                log(std::format("new log size = {}\n", log_.size()));
                 std::memcpy(log_.data() + start, payload.entries + i, (payload.entries_len - i) * sizeof(LogEntry));
 
                 if (log_truncated) {
@@ -188,9 +170,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 leader_id_ = payload.leader_id;
                 leader_contact = true;
 
-                #ifdef DEBUG
-                std::cout << "accepting AE RPC\n";
-                #endif
+                log("accepting AE RPC\n");
                 send(AppendEntriesRespPayload{
                     .entries_len = payload.entries_len,
                     .client_ip_addr = payload.client_ip_addr,
@@ -201,23 +181,21 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, RequestVoteReqPayload>) {
-                #ifdef DEBUG
-                std::cout << "found RV RPC from node " << payload.candidate_id << "\n";
+                log(std::format("found RV RPC from node {}\n", payload.candidate_id));
 
                 print_cluster();
 
-                std::cout << "Current state = " << static_cast<int>(state_) << "\n";
+                log(std::format("Current state = {}\n", static_cast<int>(state_)));
 
-                std::cout << "Payload term = " << payload.term << ", this node's term = " << current_term_ << "\n";
-                std::cout << "Payload last log term = " << payload.last_log_term << "\n";
-                std::cout << "Payload last log idx = " << payload.last_log_idx << "\n";
-                std::cout << "This node's voted_for = " << voted_for_ << "\n";
-                std::cout << "This node's voters = ";
+                log(std::format("Payload term = {}, this node's term = {}\n", payload.term, current_term_));
+                log(std::format("Payload last log term = {}\n", payload.last_log_term));
+                log(std::format("Payload last log idx = {}\n", payload.last_log_idx));
+                log(std::format("This node's voted_for = {}\n", voted_for_));
+                log(std::format("This node's voters = "));
                 for (auto v : voters_) {
-                    std::cout << v << ", ";
+                    log(std::format("{}, ", v));
                 }
-                std::cout << "\n";
-                #endif
+                log("\n");
                 IPAddr ip_addr = (payload.client_ip_addr >> 16) & 0xFFFFFFFF;
                 auto& el = loops_[get_loop_idx(payload.candidate_id)];
                 add_peer_if_not_exists(payload.candidate_id, ip_addr, el);
@@ -230,9 +208,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 }
 
                 if (payload.term < current_term_) {
-                    #ifdef DEBUG
-                    std::cout << "rejecting RV from node " << payload.candidate_id << "\n";
-                    #endif
+                    log(std::format("rejecting RV from node {}\n", payload.candidate_id));
                     send(RequestVoteRespPayload{
                         .client_ip_addr = payload.client_ip_addr,
                         .server_id = my_id_,
@@ -245,10 +221,8 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
 
                 const uint32_t last_log_idx = static_cast<uint32_t>(log_.size() - 1) + base_logical_idx_; // logical index
                 const uint32_t last_log_term = log_.empty() ? base_term_ : log_.back().term;
-                #ifdef DEBUG
-                std::cout << "last_log_idx = " << last_log_idx << "\n";
-                std::cout << "last_log_term = " << last_log_term << "\n";
-                #endif
+                log(std::format("last_log_idx = {}\n", last_log_idx));
+                log(std::format("last_log_term = {}\n", last_log_term));
                 if ((voted_for_ == -1 || voted_for_ == payload.candidate_id)
                 &&  (payload.last_log_term > last_log_term
                 || (payload.last_log_term == last_log_term
@@ -261,17 +235,13 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         .server_id = my_id_,
                         .term = current_term_,
                         .vote_granted = 1}, el);
-                    #ifdef DEBUG
-                    std::cout << "voting for node " << payload.candidate_id << "\n";
-                    #endif
+                    log(std::format("voting for node {}\n", payload.candidate_id));
                     demote();
                     leader_contact = true; // to reset the election timer
                     return {};
                 }
 
-                #ifdef DEBUG
-                std::cout << "(default) rejecting RV from node " << payload.candidate_id << "\n";
-                #endif
+                log(std::format("(default) rejecting RV from node {}\n", payload.candidate_id));
                 send(RequestVoteRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
                     .server_id = my_id_,
@@ -282,24 +252,22 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, InstallSnapshotReqPayload>) {
-                #ifdef DEBUG
-                std::cout << "found IS RPC from node " << payload.leader_id << "\n";
-                std::cout << "last applied idx = " << last_applied_idx_ << "\n";
-                std::cout << "current term = " << current_term_ << "\n";
-                std::cout << "payload.term = " << payload.term << "\n";
-                std::cout << "payload.last_included_idx = " << payload.last_included_idx << "\n";
-                std::cout << "payload.last_included_term = " << payload.last_included_term << "\n";
-                std::cout << "payload.offset = " << payload.offset << "\n";
-                std::cout << "payload.leader_id = " << payload.leader_id << "\n";
-                std::cout << "payload.done = " << static_cast<int>(payload.done) << "\n";
-                std::cout << "payload.data_len = " << payload.data_len << "\n";
-                std::cout << "payload partial state bytes:\n";
+                log(std::format("found IS RPC from node {}\n", payload.leader_id));
+                log(std::format("last applied idx = {}\n", last_applied_idx_));
+                log(std::format("current term = {}\n", current_term_));
+                log(std::format("payload.term = {}\n", payload.term));
+                log(std::format("payload.last_included_idx = {}\n", payload.last_included_idx));
+                log(std::format("payload.last_included_term = {}\n", payload.last_included_term));
+                log(std::format("payload.offset = {}\n", payload.offset));
+                log(std::format("payload.leader_id = {}\n", payload.leader_id));
+                log(std::format("payload.done = {}\n", static_cast<int>(payload.done)));
+                log(std::format("payload.data_len = {}\n", payload.data_len));
+                log("payload partial state bytes:\n");
                 for (std::byte b : payload.partial_state) {
-                    std::cout << static_cast<int>(b) << ", ";
+                    log(std::format("{}, ", static_cast<int>(b)));
                 }
-                std::cout << "\n";
+                log("\n");
                 print_cluster();
-                #endif
                 IPAddr ip_addr = (payload.client_ip_addr >> 16) & 0xFFFFFFFF;
                 auto& el = loops_[get_loop_idx(payload.leader_id)];
                 add_peer_if_not_exists(payload.leader_id, ip_addr, el);
@@ -311,20 +279,16 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 }
 
                 if (payload.term < current_term_ || payload.last_included_idx < last_applied_idx_) {
-                    #ifdef DEBUG
                     if (payload.term < current_term_) {
-                        std::cout << "payload.term = " << payload.term << ", current term = " << current_term_ << "; rejecting IS RPC from node " << payload.leader_id << "\n";
+                        log(std::format("payload.term = {}, current term = {}; rejecting IS RPC from node {}\n", payload.term, current_term_, payload.leader_id));
                     }
                     else {
-                        std::cout << "payload last included index = " << payload.last_included_idx << ", this last included index = " << last_applied_idx_ << "; rejecting IS RPC from node " << payload.leader_id << "\n";
+                        log(std::format("payload last included index = {}, this last included index = {}; rejecting IS RPC from node {}\n", payload.last_included_idx, last_applied_idx_, payload.leader_id));
                     }
-                    #endif
                     return {};
                 }
 
-                #ifdef DEBUG
-                std::cout << "accepting snapshot chunk\n";
-                #endif
+                log("accepting snapshot chunk\n");
                 send(InstallSnapshotRespPayload{
                     .client_ip_addr = payload.client_ip_addr,
                     .server_id = my_id_,
@@ -366,9 +330,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                         log_.clear();
                     }
 
-                    #ifdef DEBUG
-                    std::cout << "overwriting log file w/ current term, voted for, and log entries\n";
-                    #endif
+                    log("overwriting log file w/ current term, voted for, and log entries\n");
                     ::freopen(LOG_FILE_PATH, "w+", log_fp_);
                     ::fwrite(&current_term_, sizeof(current_term_), 1, log_fp_);
                     ::fwrite(&voted_for_, sizeof(voted_for_), 1, log_fp_);
@@ -388,32 +350,28 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                 node_ids_.set_unavailable_node(my_id_);
                 ::rewind(snapshot_fp_);
 
-                #ifdef DEBUG
-                std::cout << "new cluster configuration after snapshot first chunk:\n";
+                log("new cluster configuration after snapshot first chunk:\n");
                 print_cluster();
-                #endif
                 return {};
             }
 
             else if constexpr (std::is_same_v<T, AppendEntriesRespPayload>) {
-                #ifdef DEBUG
-                std::cout << "found AE reply from node " << payload.server_id << "\n";
-                std::cout << "server term = " << payload.term << "\n";
-                std::cout << "current term = " << current_term_ << "\n";
-                std::cout << "success = " << static_cast<int>(payload.success) << "\n";
+                log(std::format("found AE reply from node {}\n", payload.server_id));
+                log(std::format("server term = {}\n", payload.term));
+                log(std::format("current term = {}\n", current_term_));
+                log(std::format("success = {}\n", static_cast<int>(payload.success)));
 
-                std::cout << "next indexes: ";
+                log("next indexes: ");
                 for (auto n : next_indexes_) {
-                    std::cout << n << ", ";
+                    log(std::format("{}, ", n));
                 }
-                std::cout << "\n";
+                log("\n");
 
-                std::cout << "match indexes: ";
+                log("match indexes: ");
                 for (auto n : match_indexes_) {
-                    std::cout << n << ", ";
+                    log(std::format("{}, ", n));
                 }
-                std::cout << "\n";
-                #endif
+                log("\n");
 
                 if (payload.server_id < 0 || payload.server_id >= node_ids_.bits()) [[unlikely]] {
                     return {};
@@ -461,21 +419,19 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, RequestVoteRespPayload>) {
-                #ifdef DEBUG
-                std::cout << "found RV reply from node " << payload.server_id << "\n";
+                log(std::format("found RV reply from node {}\n", payload.server_id));
                 print_cluster();
 
-                std::cout << "Current state = " << static_cast<int>(state_) << "\n";
+                log(std::format("Current state = {}\n", static_cast<int>(state_)));
 
-                std::cout << "Payload term = " << payload.term << ", this node's term = " << current_term_ << "\n";
-                std::cout << "vote granted = " << static_cast<int>(payload.vote_granted) << "\n";
-                std::cout << "This node's voted_for = " << voted_for_ << "\n";
-                std::cout << "This node's voters = ";
+                log(std::format("Payload term = {}, this node's term = {}\n", payload.term, current_term_));
+                log(std::format("vote granted = {}\n", static_cast<int>(payload.vote_granted)));
+                log(std::format("This node's voted_for = {}\n", voted_for_));
+                log("This node's voters = ");
                 for (auto v : voters_) {
-                    std::cout << v << ", ";
+                    log(std::format("{}, ", v));
                 }
-                std::cout << "\n";
-                #endif
+                log("\n");
 
                 if (payload.term > current_term_) {
                     advance_to_term(payload.term);
@@ -487,9 +443,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
                     || payload.term < current_term_
                     || !voters_.insert(payload.server_id).second
                 ) {
-                    #ifdef DEBUG
-                    std::cout << "this node is no longer a candidate, or node " << payload.server_id << " has already voted for this node, or payload term is less than this node's current term; skipping\n";
-                    #endif
+                    log(std::format("this node is no longer a candidate, or node {} has already voted for this node, or payload term is less than this node's current term; skipping\n", payload.server_id));
                     return {};
                 }
 
@@ -501,10 +455,8 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, InstallSnapshotRespPayload>) {
-                #ifdef DEBUG
-                std::cout << "found IS reply from node " << payload.server_id << "\n";
-                std::cout << "payload.term = " << payload.term << "\n";
-                #endif
+                log(std::format("found IS reply from node {}\n", payload.server_id));
+                log(std::format("payload.term = {}\n", payload.term));
                 if (payload.server_id < 0 || payload.server_id >= node_ids_.bits()) [[unlikely]] {
                     return {};
                 }
@@ -535,9 +487,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, DropPeerMsg>) {
-                #ifdef DEBUG
-                std::cout << "Received drop peer message - dropping peer " << payload.source_id << "\n";
-                #endif
+                log(std::format("Received drop peer message - dropping peer {}\n", payload.source_id));
                 if (payload.source_id < node_ids_.bits()) {
                     node_ids_.set_unavailable_node(payload.source_id);
                 }
@@ -557,25 +507,21 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, ForwardLeaderMsg>) {
-                #ifdef DEBUG
-                std::cout << "found ForwardLeader message\n";
+                log("found ForwardLeader message\n");
                 for (int i = 0; i < payload.entries_len; ++i) {
                     for (int j = 0; j < CMD_SIZE; ++j) {
-                        std::cout << static_cast<int>(payload.entries[i][j]) << ", ";
+                        log(std::format("{}, ", static_cast<int>(payload.entries[i][j])));
                     }
-                    std::cout << "\n";
+                    log("\n");
 
                 }
-                #endif
 
                 IPAddr ip_addr = (payload.client_ip_addr >> 16) & 0xFFFFFFFF;
                 auto& el = loops_[get_loop_idx(payload.sender_id)];
                 add_peer_if_not_exists(payload.sender_id, ip_addr, el);
 
                 if (payload.term != current_term_) {
-                    #ifdef DEBUG
-                    std::cout << "forwarded request has a stale term = " << payload.term << "\n";
-                    #endif
+                    log(std::format("forwarded request has a stale term = {}\n", payload.term));
                     return {};
                 }
 
@@ -663,9 +609,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
 
     if (leader_contact) {
         // reset timer
-        #ifdef DEBUG
-        std::cout << "received leader contact\n";
-        #endif
+        log("received leader contact\n");
         reset_timer(election_timeout_fd_, election_timeout_secs_, election_timeout_nsecs_);
         demote();
     }
@@ -680,18 +624,14 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
             }
 
             else if constexpr (std::is_same_v<T, AppendClientReq>) {
-                #ifdef DEBUG
-                std::cout << "found client append request with " << payload.num_commands << " commands\n";
-                #endif
+                log(std::format("found client append request with {} commands\n", payload.num_commands));
                 append_commands_local(payload.commands, payload.num_commands);
             }
 
             else if constexpr (std::is_same_v<T, ReadStateClientReq>) {
                 std::optional<std::string> err = reconstruct_state(payload.fp, commit_index_);
                 if (err) [[unlikely]] {
-                    #ifdef DEBUG
-                    std::cout << "error reconstructing state\n";
-                    #endif
+                    log("error reconstructing state\n");
                     return err;
                 }
                 on_read_state_callback_(payload.fp, commit_index_);
@@ -713,9 +653,7 @@ inline std::optional<std::string> Node<A,C,R>::OnWake(bool& __restrict leader_co
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::OnElectionTimeout() {
-    #ifdef DEBUG
-    std::cout << "election timeout; starting election...\n";
-    #endif
+    log("election timeout; starting election...\n");
     state_ = NodeState::Candidate;
 
     ++current_term_;
@@ -755,16 +693,12 @@ inline std::optional<std::string> Node<A,C,R>::OnElectionTimeout() {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::OnHeartbeat() {
     if (node_ids_.num_available != 0) [[likely]] {
-        #ifdef DEBUG
-        std::cout << "last_applied_idx_ = " << last_applied_idx_ << "\n";
-        std::cout << "base_logical_idx_ = " << base_logical_idx_ << "\n";
-        #endif
+        log(std::format("last_applied_idx_ = {}\n", last_applied_idx_));
+        log(std::format("base_logical_idx_ = {}\n", base_logical_idx_));
         std::optional<std::string> err;
         iterate_node_ids([&](size_t id) {
-            #ifdef DEBUG
-            std::cout << "sending heartbeat to node " << id << "...\n";
-            std::cout << "next index = " << next_indexes_[id] << "\n";
-            #endif
+            log(std::format("sending heartbeat to node {}...\n", id));
+            log(std::format("next index = {}\n", next_indexes_[id]));
             auto& el = loops_[get_loop_idx(id)];
             const int32_t next_idx = next_indexes_[id];
             if (next_idx == 0) [[unlikely]] {
@@ -827,9 +761,7 @@ inline std::optional<std::string> Node<A,C,R>::OnHeartbeat() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::OnFlush() {
-    #ifdef DEBUG
-    std::cout << "flushing files...\n";
-    #endif
+    log("flushing files...\n");
     if (log_fp_) [[likely]] { ::fflush(log_fp_); ::fsync(fileno(log_fp_)); }
     if (snapshot_fp_) [[likely]] { ::fflush(snapshot_fp_); ::fsync(fileno(snapshot_fp_)); }
 
@@ -869,17 +801,13 @@ inline std::optional<std::string> Node<A,C,R>::MainLoop() {
         }
 
         // loop over all ready FDs
-        #ifdef DEBUG
-        std::cout << "Main thread - found " << n << " ready fds\n";
-        #endif
+        log(std::format("Main thread - found {} ready fds\n", n));
 
         if (last_applied_idx_ != commit_index_) {
             last_applied_idx_ = commit_index_;
             last_applied_term_ = commit_index_ < base_logical_idx_ ? base_term_ : log_[commit_index_ - base_logical_idx_].term;
-            #ifdef DEBUG
-            std::cout << "last_applied_idx_ set to " << last_applied_idx_ << "\n";
-            std::cout << "last_applied_term_ set to " << last_applied_term_ << "\n";
-            #endif
+            log(std::format("last_applied_idx_ set to {}\n", last_applied_idx_));
+            log(std::format("last_applied_term_ set to {}\n", last_applied_term_));
         }
 
         bool leader_contact{false};
@@ -888,15 +816,11 @@ inline std::optional<std::string> Node<A,C,R>::MainLoop() {
             const uint32_t e = evs[i].events;
 
             if (fd == event_fd_) {
-                #ifdef DEBUG
-                std::cout << "event fd fired\n";
-                #endif
+                log("event fd fired\n");
                 auto err = OnWake(leader_contact);
-                #ifdef DEBUG
                 if (err) [[unlikely]] {
-                    std::cout << "error in OnWake:\n" << err.value() << "\n";
+                    log(std::format("error in OnWake:\n{}\n", err.value()));
                 }
-                #endif
 
                 if (state_ == NodeState::Candidate && voters_.size() > (node_ids_.num_in_cluster / 2)) {
                     become_leader();
@@ -906,43 +830,31 @@ inline std::optional<std::string> Node<A,C,R>::MainLoop() {
             }
 
             if (fd == heartbeat_fd_ && state_ == NodeState::Leader) {
-                #ifdef DEBUG
-                std::cout << "heartbeat fd fired\n";
-                #endif
+                log("heartbeat fd fired\n");
                 auto err = OnHeartbeat();
-                #ifdef DEBUG
                 if (err) [[unlikely]] {
-                    std::cout << "error in OnHeartbeat:\n" << err.value() << "\n";
+                    log(std::format("error in OnHeartbeat:\n{}\n", err.value()));
                 }
-                #endif
                 continue;
             }
 
             if (fd == election_timeout_fd_ && state_ != NodeState::Leader && !leader_contact) {
-                #ifdef DEBUG
-                std::cout << "election timeout fd fired\n";
-                #endif
+                log("election timeout fd fired\n");
                 auto err = OnElectionTimeout();
-                #ifdef DEBUG
                 if (err) [[unlikely]] {
-                    std::cout << "error in OnElectionTimeout:\n" << err.value() << "\n";
+                    log(std::format("error in OnElectionTimeout:\n{}\n", err.value()));
                 }
-                #endif
                 randomize_election_timeout();
                 set_timer(election_timeout_fd_, election_timeout_secs_, election_timeout_nsecs_);
                 continue;
             }
 
             if (fd == flush_fd_) {
-                #ifdef DEBUG
-                std::cout << "flush fd fired\n";
-                #endif
+                log("flush fd fired\n");
                 auto err = OnFlush();
-                #ifdef DEBUG
                 if (err) [[unlikely]] {
-                    std::cout << "error in OnFlush:\n" << err.value() << "\n";
+                    log(std::format("error in OnFlush:\n{}\n", err.value()));
                 }
-                #endif
                 continue;
             }
         }
@@ -951,11 +863,9 @@ inline std::optional<std::string> Node<A,C,R>::MainLoop() {
         if (log_.size() >= LOG_COMPACT_THRESHOLD
             && last_applied_idx_ >= base_logical_idx_) {
                 auto err = compact();
-                #ifdef DEBUG
                 if (err) [[unlikely]] {
-                    std::cout << "Error during compaction: " << err.value() << "\n";
+                    log(std::format("Error during compaction: {}\n", err.value()));
                 }
-                #endif
         }
     }
     return {};

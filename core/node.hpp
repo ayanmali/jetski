@@ -19,17 +19,16 @@ Persistence:
 #include "../rpc/event_loop/event_loop.hpp"
 #include "../rpc/event_loop/main_loop.hpp"
 #include "../rpc/protocol/payloads.hpp"
+#include "../debug.hpp"
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <thread>
 #include <random>
 #include <array>
 #include <unordered_set>
 #include <vector>
-#ifdef DEBUG
-#include <iostream>
-#endif
 
 #include <netdb.h>
 #include <netinet/in.h>
@@ -268,11 +267,9 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>& n, ELNode
         for (uint i = 0; i < EVENT_LOOP_THREADS; ++i) {
             n.threads_[i] = std::jthread([&n, i] {
                 std::optional<std::string> loop_err = n.loops_[i].Run();
-                #ifdef DEBUG
                 if (loop_err) {
-                    std::cout << "event loop " << i << " crashed:\n" << loop_err.value() << "\n";
+                    log(std::format("event loop {} crashed:\n{}\n", i, loop_err.value()));
                 }
-                #endif
             });
             n.loops_[i].Wake();
         }
@@ -290,12 +287,10 @@ inline std::optional<std::string> Node<A,C,R>::CreateNode(Node<A,C,R>& n, ELNode
         //     ));
         // }
 
-        #ifdef DEBUG
         struct stat st;
         if (stat(LOG_FILE_PATH, &st) == 0) {
-            std::cout << "log file size = " << st.st_size << "\n";
+            log(std::format("log file size = {}\n", st.st_size));
         }
-        #endif
 
         std::optional<std::string> recover_err = n.recover();
         err |= int(bool(recover_err)) << ++shift;
@@ -332,9 +327,7 @@ inline Node<A,C,R>::~Node() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::Wake() {
-    #ifdef DEBUG
-    std::cout << "attempting to wake Node " << my_id_ << "\n";
-    #endif
+    log(std::format("attempting to wake Node {}\n", my_id_));
     if (!wake_armed_.load(std::memory_order_acquire) && !wake_armed_.exchange(true, std::memory_order_acq_rel)) {
         wake_unconditional();
     }
@@ -344,9 +337,7 @@ inline void Node<A,C,R>::Wake() {
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::request_votes() {
     iterate_node_ids([&](size_t id){
-        #ifdef DEBUG
-        std::cout << "sending RV to peer " << id << " on event loop " << static_cast<int>(get_loop_idx(id)) << "\n";
-        #endif
+        log(std::format("sending RV to peer {} on event loop {}\n", id, static_cast<int>(get_loop_idx(id))));
         auto& el = loops_[get_loop_idx(id)];
         el.outbound_inbox.PushOne(
             EventLoopMessage(RequestVoteReqPayload{
@@ -364,30 +355,24 @@ inline void Node<A,C,R>::request_votes() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::append_commands_local(const std::byte(* __restrict commands)[CMD_SIZE], size_t num_entries) {
-    #ifdef DEBUG
-    std::cout << "Found append request; state = " << static_cast<int>(state_) << "; leader_id = " << leader_id_ << "\n";
-    #endif
+    log(std::format("Found append request; state = {}; leader_id = {}\n", static_cast<int>(state_), leader_id_));
     if (state_ != NodeState::Leader) {
         if (leader_id_ != -1) {
-            #ifdef DEBUG
-            std::cout << "Not in non-leader state - forwarding...\n";
-            #endif
+            log("Not in non-leader state - forwarding...\n");
             forward_request(commands, num_entries);
         }
         return; // note: nodes that do not know who the leader is will drop these entries
     }
-    #ifdef DEBUG
-    std::cout << "appending commands...\n";
-    std::cout << "last_applied_idx_ = " << last_applied_idx_ << "\n";
-    std::cout << "Existing log:\n";
+    log("appending commands...\n");
+    log(std::format("last_applied_idx_ = {}\n", last_applied_idx_));
+    log("Existing log:\n");
     for (const LogEntry& e : log_) {
-        std::cout << "[(";
+        log("[(");
         for (std::byte b : e.data_) {
-            std::cout << static_cast<int>(b) << ", ";
+            log(std::format("{}, ", static_cast<int>(b)));
         }
-        std::cout << "), " << e.term << "]\n";
+        log(std::format("), {}]\n", e.term));
     }
-    #endif
 
     log_.reserve(log_.size() + num_entries);
     for (int i = 0; i < num_entries; ++i) {
@@ -398,21 +383,19 @@ inline void Node<A,C,R>::append_commands_local(const std::byte(* __restrict comm
 
     commit_entries_if_available();
 
-    #ifdef DEBUG
-    std::cout << "New log (size = " << log_.size() << "):\n";
+    log(std::format("New log (size = {}):\n", log_.size()));
     for (const LogEntry& e : log_) {
-        std::cout << "[(";
+        log("[(");
         for (std::byte b : e.data_) {
-            std::cout << static_cast<int>(b) << ", ";
+            log(std::format("{}, ", static_cast<int>(b)));
         }
-        std::cout << "), " << e.term << "]\n";
+        log(std::format("), {}]\n", e.term));
     }
-    #endif
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::forward_request(const std::byte(* __restrict commands)[CMD_SIZE], size_t num_entries) {
-    assert(num_entries > 0);
+    dassert(num_entries > 0, "num_entries is non-positive");
     auto& el = loops_[get_loop_idx(leader_id_)];
     ForwardLeaderMsg msg{
         .entries_len = num_entries,
@@ -479,9 +462,7 @@ inline void Node<A,C,R>::randomize_election_timeout() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::advance_to_term(uint32_t term) {
-    #ifdef DEBUG
-    std::cout << "this node (id " << my_id_ << ") advanced to term " << term << "\n";
-    #endif
+    log(std::format("this node (id {}) advanced to term {}\n", my_id_, term));
 
     current_term_ = term;
     voted_for_ = -1;
@@ -493,9 +474,7 @@ inline void Node<A,C,R>::advance_to_term(uint32_t term) {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<const char*> Node<A,C,R>::demote() {
-    #ifdef DEBUG
-    std::cout << "this node (id " << my_id_ << ") was demoted\n";
-    #endif
+    log(std::format("this node (id {}) was demoted\n", my_id_));
 
     NodeState old = state_;
     if (old == NodeState::Follower) return {};
@@ -516,12 +495,10 @@ inline std::optional<const char*> Node<A,C,R>::demote() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::become_leader() {
-    #ifdef DEBUG
-    std::cout << "This node (id = " << my_id_ << ") won the election\n";
+    log(std::format("This node (id = {}) won the election\n", my_id_));
 
-    std::cout << "log.size() = " << log_.size() << "\n";
-    std::cout << "last_applied_idx_ = " << last_applied_idx_ << "\n";
-    #endif
+    log(std::format("log.size() = {}\n", log_.size()));
+    log(std::format("last_applied_idx_ = {}\n", last_applied_idx_));
 
     leader_id_ = my_id_;
     state_ = NodeState::Leader;
@@ -539,9 +516,7 @@ inline void Node<A,C,R>::become_leader() {
         match_indexes_[i] = 0;
         chunks_sent_[i] = 0;
     }
-    #ifdef DEBUG
-    std::cout << "writing placeholder log entry to file...\n";
-    #endif
+    log("writing placeholder log entry to file...\n");
     ::fseek(log_fp_, 0, SEEK_END);
     ::fwrite(&log_.back(), sizeof(LogEntry), 1, log_fp_);
 
@@ -574,9 +549,7 @@ inline void Node<A,C,R>::add_peer_if_not_exists(NodeID node_id, IPAddr ip_addr, 
     );
 
     el.Wake();
-    #ifdef DEBUG
-    std::cout << "added node w/ id " << node_id << " to node_ids_\n";
-    #endif
+    log(std::format("added node w/ id {} to node_ids_\n", node_id));
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
@@ -584,9 +557,7 @@ inline uint32_t Node<A,C,R>::compute_new_commit_idx() {
     if (log_.empty()) return commit_index_;
 
     const uint32_t last_log_idx = (log_.size() - 1) + base_logical_idx_;
-    #ifdef DEBUG
-    std::cout << "last log idx = " << last_log_idx << "\n";
-    #endif
+    log(std::format("last log idx = {}\n", last_log_idx));
 
     const size_t majority = (node_ids_.num_in_cluster - 1) / 2;
 
@@ -601,13 +572,11 @@ inline uint32_t Node<A,C,R>::compute_new_commit_idx() {
     if (majority >= idx) return commit_index_;
     std::nth_element(matches.begin(), matches.begin() + majority, matches.begin() + idx);
 
-    #ifdef DEBUG
-    std::cout << "Matches:\n";
+    log("Matches:\n");
     for (auto x : matches) {
-        std::cout << x << ", ";
+        log(std::format("{}, ", x));
     }
-    std::cout << "\n";
-    #endif
+    log("\n");
 
     const uint32_t N = matches[majority];
     if (N <= commit_index_) return commit_index_;
@@ -621,21 +590,19 @@ template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::commit_entries_if_available() {
     // commit newly appended entries if possible
     uint32_t new_commit_idx = compute_new_commit_idx();
-    #ifdef DEBUG
-    std::cout << "current commit idx = " << commit_index_ << "\n";
-    std::cout << "match indexes: ";
+    log(std::format("current commit idx = {}\n", commit_index_));
+    log("match indexes: ");
     for (auto n : match_indexes_) {
-        std::cout << n << ", ";
+        log(std::format("{}, ", n));
     }
-    std::cout << "\n";
+    log("\n");
 
     if (new_commit_idx == commit_index_) {
-        std::cout << "nothing to commit\n";
+        log(std::format("nothing to commit\n"));
     }
     else {
-        std::cout << "new commit idx = " << new_commit_idx << "\n";
+        log(std::format("new commit idx = {}\n", new_commit_idx));
     }
-    #endif
     if (new_commit_idx == commit_index_) return;
 
     std::span<LogEntry> committed(log_.begin() + (commit_index_ - base_logical_idx_ + 1), log_.begin() + (new_commit_idx - base_logical_idx_ + 1)); // TODO: verify this works
@@ -646,34 +613,26 @@ inline void Node<A,C,R>::commit_entries_if_available() {
     if (last_applied_idx_ != commit_index_) {
         last_applied_idx_ = commit_index_;
         last_applied_term_ = commit_index_ < base_logical_idx_ ? base_term_ : log_[commit_index_ - base_logical_idx_].term;
-        #ifdef DEBUG
-        std::cout << "last_applied_idx_ set to " << last_applied_idx_ << "\n";
-        std::cout << "last_applied_term_ set to " << last_applied_term_ << "\n";
-        #endif
+        log(std::format("last_applied_idx_ set to {}\n", last_applied_idx_));
+        log(std::format("last_applied_term_ set to {}\n", last_applied_term_));
     }
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::compact() {
-    #ifdef DEBUG
-    std::cout << "log size reached compact threshold; compacting...\n";
-    std::cout << "log_.size() = " << log_.size() << "\n";
-    std::cout << "last_applied_idx_ = " << last_applied_idx_ << "\n";
-    std::cout << "base_logical_idx_ = " << base_logical_idx_ << "\n";
-    std::cout << "commit_index_ = " << commit_index_ << "\n";
-    #endif
+    log("log size reached compact threshold; compacting...\n");
+    log(std::format("log_.size() = {}\n", log_.size()));
+    log(std::format("last_applied_idx_ = {}\n", last_applied_idx_));
+    log(std::format("base_logical_idx_ = {}\n", base_logical_idx_));
+    log(std::format("commit_index_ = {}\n", commit_index_));
 
     const size_t num_applied = last_applied_idx_ - base_logical_idx_ + 1;
 
-    #ifdef DEBUG
-    std::cout << "num_applied = " << num_applied << "\n";
-    #endif
+    log(std::format("num_applied = {}\n", num_applied));
 
     base_term_ = log_[num_applied - 1].term;
 
-    #ifdef DEBUG
-    std::cout << "base_term_ = " << base_term_ << "\n";
-    #endif
+    log(std::format("base_term_ = {}\n", base_term_));
 
     FILE* sm_tmp_fp = ::fopen(STATE_MACHINE_TMP_FILE_PATH, "w+");
     if (sm_tmp_fp == nullptr) [[unlikely]] {
@@ -687,10 +646,8 @@ inline std::optional<std::string> Node<A,C,R>::compact() {
     log_.erase(log_.begin(), log_.begin() + num_applied);
     base_logical_idx_ = last_applied_idx_ + 1;
 
-    #ifdef DEBUG
-    std::cout << "base_logical_idx_ = " << base_logical_idx_ << "\n";
-    std::cout << "log_.size() after compaction = " << log_.size() << "\n";
-    #endif
+    log(std::format("base_logical_idx_ = {}\n", base_logical_idx_));
+    log(std::format("log_.size() after compaction = {}\n", log_.size()));
 
     ::freopen(LOG_FILE_PATH, "w+", log_fp_);
     ::fwrite(&current_term_, sizeof(current_term_), 1, log_fp_);
@@ -762,14 +719,12 @@ inline std::optional<std::string> Node<A,C,R>::recover() {
         node_ids_.reset_cluster(snapshot_fp_, cluster_size_bytes);
         node_ids_.set_unavailable_node(my_id_);
 
-        #ifdef DEBUG
-        std::cout << "---RECOVERY---:\n";
-        std::cout << "last included index = " << last_applied_idx_ << "\n";
-        std::cout << "last included term = " << last_applied_term_ << "\n";
-        std::cout << "cluster size bytes = " << cluster_size_bytes << "\n";
+        log("---RECOVERY---:\n");
+        log(std::format("last included index = {}\n", last_applied_idx_));
+        log(std::format("last included term = {}\n", last_applied_term_));
+        log(std::format("cluster size bytes = {}\n", cluster_size_bytes));
         print_cluster();
-        std::cout << "------\n";
-        #endif
+        log("------\n");
 
         ::fclose(snapshot_fp_);
         snapshot_fp_ = nullptr;
@@ -814,7 +769,7 @@ inline std::optional<std::string> Node<A,C,R>::recover() {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::reconstruct_state(FILE* out, uint32_t up_to_idx) {
-    assert(snapshot_fp_ != nullptr);
+    dassert(snapshot_fp_ != nullptr, "snapshot_fp_ is null");
 
     struct stat snapshot_stat;
     ::fseek(out, 0, SEEK_SET);
@@ -840,9 +795,7 @@ inline std::optional<std::string> Node<A,C,R>::reconstruct_state(FILE* out, uint
     }
 
     for (uint32_t i = base_logical_idx_; i <= up_to_idx; ++i) {
-        #ifdef DEBUG
-        std::cout << "in state machine: applying entry at logical index " << i << "\n";
-        #endif
+        log(std::format("in state machine: applying entry at logical index {}\n", i));
         apply_entry_(out, log_[i - base_logical_idx_]);
         //::fseek(out, sm_header_bytes(), SEEK_SET);
     }
@@ -852,30 +805,24 @@ inline std::optional<std::string> Node<A,C,R>::reconstruct_state(FILE* out, uint
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::write_current_term() {
-    #ifdef DEBUG
-    std::cout << "writing current term = " << current_term_ << " to log file\n";
-    #endif
+    log(std::format("writing current term = {} to log file\n", current_term_));
     ::rewind(log_fp_);
     ::fwrite(&current_term_, sizeof(current_term_), 1, log_fp_);
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::write_voted_for() {
-    #ifdef DEBUG
-    std::cout << "writing voted for id = " << voted_for_ << " to log file\n";
-    #endif
+    log(std::format("writing voted for id = {} to log file\n", voted_for_));
     ::fseek(log_fp_, sizeof(current_term_), SEEK_SET);
     ::fwrite(&voted_for_, sizeof(voted_for_), 1, log_fp_);
 }
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::send_append_entries(int32_t next_idx, EventLoop<SOCKET_TYPE>& __restrict el, NodeID dest_id) {
-    #ifdef DEBUG
-    std::cout << "checking for entries to send to node " << dest_id << "\n";
-    std::cout << "next index = " << next_idx << "\n";
-    std::cout << "base logical idx = " << base_logical_idx_ << "\n";
-    std::cout << "log_.size() == " << log_.size() << "\n";
-    #endif
+    log(std::format("checking for entries to send to node {}\n", dest_id));
+    log(std::format("next index = {}\n", next_idx));
+    log(std::format("base logical idx = {}\n", base_logical_idx_));
+    log(std::format("log_.size() == {}\n", log_.size()));
     if (next_idx <= 0) [[unlikely]] {
         return {};
     }
@@ -892,17 +839,11 @@ inline std::optional<std::string> Node<A,C,R>::send_append_entries(int32_t next_
         );
     }
     const uint32_t prev_log_idx = next_idx - 1;
-    #ifdef DEBUG
-    std::cout << "prev_log_idx = " << prev_log_idx << "\n";
-    #endif
+    log(std::format("prev_log_idx = {}\n", prev_log_idx));
     const uint32_t prev_log_term = prev_log_idx == base_logical_idx_ - 1 ? base_term_ : log_[prev_log_idx - base_logical_idx_].term;
-    #ifdef DEBUG
-    std::cout << "prev_log_term = " << prev_log_term << "\n";
-    #endif
+    log(std::format("prev_log_term = {}\n", prev_log_term));
     const size_t next_idx_offset = next_idx - base_logical_idx_;
-    #ifdef DEBUG
-    std::cout << "next_idx_offset = " << next_idx_offset << "\n";
-    #endif
+    log(std::format("next_idx_offset = {}\n", next_idx_offset));
 
     auto s = next_idx_offset < log_.size()
     ? std::span<LogEntry>(
@@ -912,9 +853,7 @@ inline std::optional<std::string> Node<A,C,R>::send_append_entries(int32_t next_
         )
     : std::span<LogEntry>{};
 
-    #ifdef DEBUG
-    std::cout << "sending " << s.size() << " entries\n";
-    #endif
+    log(std::format("sending {} entries\n", s.size()));
 
     auto p = AppendEntriesReqPayload{
         s.size(),
@@ -932,9 +871,7 @@ inline std::optional<std::string> Node<A,C,R>::send_append_entries(int32_t next_
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::wake_unconditional() {
-    #ifdef DEBUG
-    std::cout << "Main thread - waking node\n";
-    #endif
+    log("Main thread - waking node\n");
     uint64_t one = 1;
     ssize_t n = ::write(event_fd_, &one, sizeof(one));
     (void)n;
@@ -958,13 +895,11 @@ inline size_t Node<A,C,R>::snapshot_config_and_data_offset_bytes() const {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline std::optional<std::string> Node<A,C,R>::send_install_snapshot(EventLoop<SOCKET_TYPE>& __restrict el, NodeID dest_id) {
-    #ifdef DEBUG
-    std::cout << "Sending InstallSnapshot RPC:\n";
-    std::cout << "term = " << current_term_ << "\n";
-    std::cout << "chunk = " << chunks_sent_[dest_id] << "\n";
-    std::cout << "dest id = " << dest_id << "\n";
-    std::cout << "leader_id = " << my_id_ << "\n";
-    #endif
+    log("Sending InstallSnapshot RPC:\n");
+    log(std::format("term = {}\n", current_term_));
+    log(std::format("chunk = {}\n", chunks_sent_[dest_id]));
+    log(std::format("dest id = {}\n", dest_id));
+    log(std::format("leader_id = {}\n", my_id_));
 
     struct stat snapshot_stat;
     if (stat(SNAPSHOT_FILE_PATH, &snapshot_stat) != 0) [[unlikely]] {
@@ -987,18 +922,16 @@ inline std::optional<std::string> Node<A,C,R>::send_install_snapshot(EventLoop<S
     ::fseek(snapshot_fp_, p.offset, SEEK_SET);
     ::fread(p.partial_state, p.data_len, 1, snapshot_fp_); // TODO: error handling
 
-    #ifdef DEBUG
-    std::cout << "done = " << static_cast<int>(done) << "\n";
-    std::cout << "data_len = " << p.data_len << "\n";
-    std::cout << "last included idx = " << p.last_included_idx << "\n";
-    std::cout << "last included term = " << p.last_included_term << "\n";
-    std::cout << "offset = " << p.offset << "\n";
-    std::cout << "partial state data:\n";
+    log(std::format("done = {}\n", static_cast<int>(done)));
+    log(std::format("data_len = {}\n", p.data_len));
+    log(std::format("last included idx = {}\n", p.last_included_idx));
+    log(std::format("last included term = {}\n", p.last_included_term));
+    log(std::format("offset = {}\n", p.offset));
+    log(std::format("partial state data:\n"));
     for (std::byte b : p.partial_state) {
-        std::cout << static_cast<int>(b) << ", ";
+        log(std::format("{}, ", static_cast<int>(b)));
     }
-    std::cout << "\n";
-    #endif
+    log(std::format("\n"));
 
     send(std::move(p), el);
     return {};
@@ -1020,12 +953,12 @@ inline void Node<A,C,R>::iterate_node_ids(auto&& callback) {
 
 template <ApplyFunc A, OnCommitCallback C, OnReadStateCallback R>
 inline void Node<A,C,R>::print_cluster() {
-    std:: cout << "current cluster: " << my_id_ << ", ";
+	log(std::format("current cluster: {}, ", my_id_));
     iterate_node_ids([](size_t id){ // iterates through online (reachable) nodes only
-        std::cout << id << ", ";
+        log(std::format("{}, ", id));
     });
 
-    std::cout << "\n";
+	log("\n");
 }
 
 #include "./main_loop_v2.hpp"

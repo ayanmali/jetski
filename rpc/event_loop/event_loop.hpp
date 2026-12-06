@@ -5,16 +5,12 @@
 #include "../../errors.hpp"
 #include "../protocol/payloads.hpp"
 #include "../protocol/peer.hpp"
+#include "../../debug.hpp"
 #include "../protocol/client.hpp"
 #include <sys/socket.h>
 #include <atomic>
-#include <cstdio>
-#include <cstring>
 #include <format>
 #include <unordered_map>
-#ifdef DEBUG
-#include <iostream>
-#endif
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -135,9 +131,7 @@ struct EventLoop {
     void wake_node();
 
     bool post_node_inbox(NodeMessage&& msg) {
-        #ifdef DEBUG
-        std::cout << "Posting message to node inbox\n";
-        #endif
+        log("Posting message to node inbox\n");
         bool ok{false};
         for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt) {
             if (node_inbox->Push(this_id,
@@ -214,9 +208,7 @@ inline void EventLoop<T>::Stop() {
 
 template <SocketType T>
 inline void EventLoop<T>::wake_node() {
-    #ifdef DEBUG
-    std::cout << "waking node\n";
-    #endif
+    log("waking node\n");
     if (!node_wake_armed->load(std::memory_order_acquire) && !node_wake_armed->exchange(true, std::memory_order_acq_rel)) {
         uint64_t one = 1;
         ssize_t n = ::write(node_event_fd, &one, sizeof(one));
@@ -226,9 +218,7 @@ inline void EventLoop<T>::wake_node() {
 
 template <SocketType T>
 inline void EventLoop<T>::Wake() {
-    #ifdef DEBUG
-    std::cout << "waking event loop " << this_id << "\n";
-    #endif
+    log(std::format("waking event loop {}\n", this_id));
     if (!wake_armed.load(std::memory_order_acquire) && !wake_armed.exchange(true, std::memory_order_acq_rel)) {
         wake_eventfd_unconditional();
     }
@@ -237,9 +227,7 @@ inline void EventLoop<T>::Wake() {
 
 template <SocketType T>
 inline void EventLoop<T>::wake_eventfd_unconditional() {
-    #ifdef DEBUG
-    std::cout << "waking event loop " << this_id << "\n";
-    #endif
+    log(std::format("waking event loop {}\n", this_id));
     uint64_t one = 1;
     ssize_t  n   = ::write(event_fd, &one, sizeof(one));
 }
@@ -303,9 +291,7 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
     addrinfo* res = nullptr;
     const std::string port_str = std::to_string(SERVER_PORT);
 	if constexpr (LOOPBACK) {
-		#ifdef DEBUG
-		std::cout << "binding listen socket to " << INIT_CLUSTER[node_id].c_str() << "\n";
-		#endif
+		log(std::format("binding listen socket to {}\n", INIT_CLUSTER[node_id].c_str()));
         errs |= (::getaddrinfo(INIT_CLUSTER[node_id].c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
 	}
 	if constexpr (!LOOPBACK) {
@@ -341,12 +327,10 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
 		addrinfo* p = nullptr;
 		for (p = res; p; p = p->ai_next) {
 			if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
-			#ifdef DEBUG
 			char ipstr[46];
 			sockaddr_in* sin = (struct sockaddr_in *)p->ai_addr;
 			inet_ntop(AF_INET, &sin->sin_addr, ipstr, 46);
-			std::cout << "bind address is " << ipstr << "\n"; 
-            #endif
+			log(std::format("bind address is {}\n", ipstr)); 
 		}
 
 		errs |= (!p) << count++;
@@ -384,9 +368,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
     // store but before we finish draining will see armed=false, rearm, and
     // re-wake -- so the next epoll_wait will see the eventfd already
     // counted up and we'll come right back. No lost items.
-    #ifdef DEBUG
-    std::cout << "draining inbox...\n";
-    #endif
+    log("draining inbox...\n");
     wake_armed.store(false, std::memory_order_release);
 
     EventLoopMessage out;
@@ -398,9 +380,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
                 || std::is_same_v<U, RequestVoteReqPayload>
                 || std::is_same_v<U, InstallSnapshotReqPayload>
                 || std::is_same_v<U, ForwardLeaderMsg>) {
-                #ifdef DEBUG
-                std::cout << "found request in event loop outbound inbox\n";
-                #endif
+                log("found request in event loop outbound inbox\n");
                 std::optional<std::string> post_err = post_inflight(payload);
                 if (post_err) [[unlikely]] {
                     return (std::format(
@@ -413,9 +393,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
             else if constexpr (std::is_same_v<U, AppendEntriesRespPayload>
                 || std::is_same_v<U, RequestVoteRespPayload>
                 || std::is_same_v<U, InstallSnapshotRespPayload>) {
-                #ifdef DEBUG
-                std::cout << "found reply in event loop outbound inbox\n";
-                #endif
+                log("found reply in event loop outbound inbox\n");
                 std::optional<std::string> post_err = post_reply(payload);
                 if (post_err) [[unlikely]] {
                     return (std::format(
@@ -426,9 +404,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
             }
 
             else if constexpr (std::is_same_v<U, AddPeerMsg>) {
-                #ifdef DEBUG
-                std::cout << "found add peer msg\n";
-                #endif
+                log("found add peer msg\n");
 
                 std::optional<std::string> add_peer_err = AddPeer(payload.dest_id, payload.ip_addr);
                 if (add_peer_err) [[unlikely]] {
