@@ -5,16 +5,12 @@
 #include "../../errors.hpp"
 #include "../protocol/payloads.hpp"
 #include "../protocol/peer.hpp"
+#include "../../debug.hpp"
 #include "../protocol/client.hpp"
 #include <sys/socket.h>
 #include <atomic>
-#include <cstdio>
-#include <cstring>
 #include <format>
 #include <unordered_map>
-#ifdef DEBUG
-#include <iostream>
-#endif
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -135,13 +131,11 @@ struct EventLoop {
     void wake_node();
 
     bool post_node_inbox(NodeMessage&& msg) {
-        #ifdef DEBUG
-        std::cout << "Posting message to node inbox\n";
-        #endif
+        log("Posting message to node inbox\n");
         bool ok{false};
         for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt) {
             if (node_inbox->Push(this_id,
-                NodeMessage(std::forward<NodeMessage>(msg)))) {
+                NodeMessage(std::forward<NodeMessage>(msg)))) [[likely]] {
                 ok = true;
                 break;
             }
@@ -167,17 +161,22 @@ inline std::optional<std::string> EventLoop<T>::CreateEventLoop(EventLoop& loop,
     loop.rpc_timeout_sec = RPC_TIMEOUT_NS / NS_PER_SEC;
     loop.rpc_timeout_nsec = RPC_TIMEOUT_NS % NS_PER_SEC;
 
+    uint8_t errs{0};
+    uint8_t count{0};
     // Epoll fd
     loop.epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
-    if (loop.epoll_fd < 0) return ("epoll_create1 failed");
+    errs |= (loop.epoll_fd < 0) << count++;
+    // if (loop->epoll_fd < 0) [[unlikely]] return ("epoll_create1 failed");
 
     // Listening socket
     std::optional<const char*> listen_err = loop.setup_listen_socket();
-    if (listen_err) return ("listen socket could not be set up");
+    errs |= int(bool(listen_err)) << count++;
+    // if (listen_err) return ("listen socket could not be set up");
     std::optional<const char*> register_err = loop.register_fd(loop.listen_fd, EPOLLIN | EPOLLET, EpollContextKind::Listen);
-    if (register_err) return (
-        std::format("error initializing event loop; listen fd registration failed:\n{}\n", register_err.value())
-    );
+    // if (register_err) return (
+    //     std::format("error initializing event loop; listen fd registration failed:\n{}\n", register_err.value())
+    // );
+    errs |= int(bool(register_err)) << count++;
     loop.listen_epoll_events = EPOLLIN | EPOLLET;
 
     // Cross-thread event fd
@@ -209,9 +208,7 @@ inline void EventLoop<T>::Stop() {
 
 template <SocketType T>
 inline void EventLoop<T>::wake_node() {
-    #ifdef DEBUG
-    std::cout << "waking node\n";
-    #endif
+    log("waking node\n");
     if (!node_wake_armed->load(std::memory_order_acquire) && !node_wake_armed->exchange(true, std::memory_order_acq_rel)) {
         uint64_t one = 1;
         ssize_t n = ::write(node_event_fd, &one, sizeof(one));
@@ -221,9 +218,7 @@ inline void EventLoop<T>::wake_node() {
 
 template <SocketType T>
 inline void EventLoop<T>::Wake() {
-    #ifdef DEBUG
-    std::cout << "waking event loop " << this_id << "\n";
-    #endif
+    log(std::format("waking event loop {}\n", this_id));
     if (!wake_armed.load(std::memory_order_acquire) && !wake_armed.exchange(true, std::memory_order_acq_rel)) {
         wake_eventfd_unconditional();
     }
@@ -232,9 +227,7 @@ inline void EventLoop<T>::Wake() {
 
 template <SocketType T>
 inline void EventLoop<T>::wake_eventfd_unconditional() {
-    #ifdef DEBUG
-    std::cout << "waking event loop " << this_id << "\n";
-    #endif
+    log(std::format("waking event loop {}\n", this_id));
     uint64_t one = 1;
     ssize_t  n   = ::write(event_fd, &one, sizeof(one));
 }
@@ -247,7 +240,7 @@ inline std::optional<const char*> EventLoop<T>::register_fd(FD fd, uint32_t even
         | (static_cast<uint64_t>(subtype) << 48)
         | idx;
 
-    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) [[unlikely]] {
         return ("epoll_ctl ADD failed");
     }
     return {};
@@ -261,7 +254,7 @@ inline std::optional<const char*> EventLoop<T>::register_fd(FD fd, uint32_t even
     ev.data.u64 |= (static_cast<uint64_t>(kind) << 56)
         | idx;
 
-    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) [[unlikely]] {
         return ("epoll_ctl ADD failed");
     }
     return {};
@@ -275,7 +268,7 @@ inline std::optional<const char*> EventLoop<T>::register_fd(FD fd, uint32_t even
     ev.data.u64 |= (static_cast<uint64_t>(kind) << 56)
         | fd;
 
-    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) < 0) [[unlikely]] {
         return ("epoll_ctl ADD failed");
     }
     return {};
@@ -293,25 +286,23 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
     }
     hints.ai_flags    = AI_PASSIVE;
 
+    uint8_t errs{0};
+    uint8_t count{0};
     addrinfo* res = nullptr;
     const std::string port_str = std::to_string(SERVER_PORT);
 	if constexpr (LOOPBACK) {
-		#ifdef DEBUG
-		std::cout << "binding listen socket to " << INIT_CLUSTER[node_id].c_str() << "\n";
-		#endif
-		if (::getaddrinfo(INIT_CLUSTER[node_id].c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
-			return ("getaddrinfo failed");
-		}
+		log(std::format("binding listen socket to {}\n", INIT_CLUSTER[node_id].c_str()));
+        errs |= (::getaddrinfo(INIT_CLUSTER[node_id].c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
 	}
-
 	if constexpr (!LOOPBACK) {
-		if (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
-			return ("getaddrinfo failed");
-		}
+		errs |= (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) << count++;
 	}
+    if (::getaddrinfo(nullptr, port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
+        return ("getaddrinfo failed");
+    }
 
 	listen_fd = ::socket(res->ai_family, res->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, res->ai_protocol);
-    if (listen_fd < 0) return ("socket failed");
+    errs |= (listen_fd < 0) << count++;
 
     int yes = 1;
     // SO_REUSEPORT allows for kernel load balancing of incoming requests
@@ -336,26 +327,28 @@ inline std::optional<const char*> EventLoop<T>::setup_listen_socket() {
 		addrinfo* p = nullptr;
 		for (p = res; p; p = p->ai_next) {
 			if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
-			#ifdef DEBUG
 			char ipstr[46];
 			sockaddr_in* sin = (struct sockaddr_in *)p->ai_addr;
 			inet_ntop(AF_INET, &sin->sin_addr, ipstr, 46);
-			std::cout << "bind address is " << ipstr << "\n"; 
-            #endif
+			log(std::format("bind address is {}\n", ipstr)); 
 		}
 
-		if (!p) { ::close(listen_fd); return ("bind failed"); }
+		errs |= (!p) << count++;
 	}
 
 	if (!LOOPBACK) {
 		addrinfo* p = nullptr;
 		for (p = res; p; p = p->ai_next) {
 			if (::bind(listen_fd, p->ai_addr, p->ai_addrlen) == 0) break;
-		}
+		}	
 
-		if (!p) { ::close(listen_fd); return ("bind failed"); }
+		errs |= (!p) << count++;
 	}
 
+    if (errs != 0) [[unlikely]] {
+        if (listen_fd > 0) ::close(listen_fd);
+        return "failed to initialize + bind + listen listener socket fd\n";
+    }
     ::freeaddrinfo(res);
 
     if constexpr (SOCKET_TYPE == TCP) {
@@ -375,9 +368,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
     // store but before we finish draining will see armed=false, rearm, and
     // re-wake -- so the next epoll_wait will see the eventfd already
     // counted up and we'll come right back. No lost items.
-    #ifdef DEBUG
-    std::cout << "draining inbox...\n";
-    #endif
+    log("draining inbox...\n");
     wake_armed.store(false, std::memory_order_release);
 
     EventLoopMessage out;
@@ -389,11 +380,9 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
                 || std::is_same_v<U, RequestVoteReqPayload>
                 || std::is_same_v<U, InstallSnapshotReqPayload>
                 || std::is_same_v<U, ForwardLeaderMsg>) {
-                #ifdef DEBUG
-                std::cout << "found request in event loop outbound inbox\n";
-                #endif
+                log("found request in event loop outbound inbox\n");
                 std::optional<std::string> post_err = post_inflight(payload);
-                if (post_err) {
+                if (post_err) [[unlikely]] {
                     return (std::format(
                         "Error while draining event loop inbox - failed to post RPC to inflight queue for peer {}:\n{}",
                         payload.dest_id, post_err.value()
@@ -404,11 +393,9 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
             else if constexpr (std::is_same_v<U, AppendEntriesRespPayload>
                 || std::is_same_v<U, RequestVoteRespPayload>
                 || std::is_same_v<U, InstallSnapshotRespPayload>) {
-                #ifdef DEBUG
-                std::cout << "found reply in event loop outbound inbox\n";
-                #endif
+                log("found reply in event loop outbound inbox\n");
                 std::optional<std::string> post_err = post_reply(payload);
-                if (post_err) {
+                if (post_err) [[unlikely]] {
                     return (std::format(
                         "Error while draining event loop inbox - failed to post reply to inflight queue for peer {}:\n{}",
                         payload.server_id, post_err.value()
@@ -417,12 +404,10 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
             }
 
             else if constexpr (std::is_same_v<U, AddPeerMsg>) {
-                #ifdef DEBUG
-                std::cout << "found add peer msg\n";
-                #endif
+                log("found add peer msg\n");
 
                 std::optional<std::string> add_peer_err = AddPeer(payload.dest_id, payload.ip_addr);
-                if (add_peer_err) {
+                if (add_peer_err) [[unlikely]] {
                     return (std::format(
                         "Failed to add peer - AddPeer failed for ip address + port {}\n{}\n",
                         payload.ip_addr, add_peer_err.value()
@@ -437,7 +422,7 @@ inline std::optional<std::string> EventLoop<T>::DrainInbox() {
             else static_assert(false, "non-exhaustive visitor!");
             return {};
         }, out);
-        if (err) return err;
+        if (err) [[unlikely]] return err;
     }
     return {};
 }
@@ -455,7 +440,7 @@ inline std::optional<std::string> EventLoop<T>::OnEventFd() {
         break;
     }
     std::optional<std::string> drain_err = DrainInbox();
-    if (drain_err) {
+    if (drain_err) [[unlikely]] {
         return (std::format(
             "Error while draining inbox:\n{}\n",
             drain_err.value()

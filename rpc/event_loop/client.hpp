@@ -5,15 +5,10 @@
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 
-#ifdef DEBUG
-#include <iostream>
-#endif
 
 template <>
 inline void EventLoop<TCP>::CloseClient(ClientConn<TCP>* c) {
-    #ifdef DEBUG
-    std::cout << "closing client with ip " << c->client_ip_addr << "\n";
-    #endif
+    log(std::format("closing client with ip {}\n", c->client_ip_addr));
     if (c->closing) return;
     c->closing = true;
 
@@ -35,7 +30,7 @@ inline std::optional<const char*> EventLoop<TCP>::modify_client_interest(ClientC
     ev.events  = events;
     ev.data.u64 = (static_cast<uint64_t>(EpollContextKind::Client) << 56)
                 |  static_cast<uint64_t>(c->fd);
-    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, c->fd, &ev) < 0) {
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, c->fd, &ev) < 0) [[unlikely]] {
         CloseClient(c);
         return "Error modifying events for client fd";
     }
@@ -50,7 +45,7 @@ inline std::optional<const char*> EventLoop<UDP>::modify_listener_interest(uint3
     ev.events  = events;
     ev.data.u64 = (static_cast<uint64_t>(EpollContextKind::Listen) << 56)
                 |  static_cast<uint64_t>(listen_fd);
-    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, listen_fd, &ev) < 0) {
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, listen_fd, &ev) < 0) [[unlikely]] {
         return "Error modifying events for listen fd";
     }
     listen_epoll_events = events;
@@ -64,7 +59,7 @@ inline std::optional<const char*> EventLoop<TCP>::Accept() {
         socklen_t   plen = sizeof(peer);
         FD fd = ::accept4(listen_fd, reinterpret_cast<sockaddr*>(&peer),
                           &plen, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        if (fd < 0) {
+        if (fd < 0) [[unlikely]] {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return {};
             if (errno == EINTR) continue;
             return {}; // transient errors: drop and try again on next epoll wake
@@ -79,9 +74,7 @@ inline std::optional<const char*> EventLoop<TCP>::Accept() {
         // populate client ip address
         c->client_ip_addr = encode(peer.sin_addr.s_addr, peer.sin_port);
 
-        #ifdef DEBUG
-        std::cout << "connection accepted from node w/ IP address " << c->client_ip_addr << "\n";
-        #endif
+        log(std::format("connection accepted from node w/ IP address {}\n", c->client_ip_addr));
 
         int yes = 1;
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
@@ -90,10 +83,8 @@ inline std::optional<const char*> EventLoop<TCP>::Accept() {
         c->epoll_events = EPOLLIN | EPOLLRDHUP | EPOLLET;
 
         std::optional<const char*> client_fd_err = register_fd(fd, c->epoll_events, EpollContextKind::Client);
-        if (client_fd_err) {
-            #ifdef DEBUG
-            std::cout << "error accepting client connection:\n" << client_fd_err.value() << "\n";
-            #endif
+        if (client_fd_err) [[unlikely]] {
+            log(std::format("error accepting client connection:\n{}\n", client_fd_err.value()));
             ::close(fd);
             client_slab.Release(c);
             continue;
@@ -107,13 +98,9 @@ inline std::optional<const char*> EventLoop<TCP>::Accept() {
 
 template <>
 inline std::optional<const char*> EventLoop<TCP>::OnClientWritable(ClientConn<TCP>* __restrict c) {
-    #ifdef DEBUG
-    std::cout << "client with ip " << c->client_ip_addr << " writable\n";
-    #endif
+    log(std::format("client with ip {} writable\n", c->client_ip_addr));
     while (c->wbuf_offset < c->wbuf_size) {
-        #ifdef DEBUG
-        std::cout << "sending reply to client with ip " << c->client_ip_addr << "\n";
-        #endif
+        log(std::format("sending reply to client with ip {}\n", c->client_ip_addr));
         ssize_t n = ::send(
             c->fd,
             c->wbuf + c->wbuf_offset,
@@ -129,10 +116,8 @@ inline std::optional<const char*> EventLoop<TCP>::OnClientWritable(ClientConn<TC
     c->wbuf_offset = 0;
     c->wbuf_size = 0;
     std::optional<const char*> modify_err = modify_client_interest(c, c->epoll_events & ~EPOLLOUT);
-    if (modify_err) {
-        #ifdef DEBUG
-        std::cout << modify_err.value() << "\n";
-        #endif
+    if (modify_err) [[unlikely]] {
+        log(std::format("{}\n", modify_err.value()));
     }
     return modify_err;
 }
@@ -140,9 +125,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnClientWritable(ClientConn<TC
 template <>
 inline std::optional<const char*> EventLoop<TCP>::OnClientReadable(ClientConn<TCP>* __restrict c) {
     // TODO: if latency is too high here, replace c.rbuf w a ring buffer, or use readv
-    #ifdef DEBUG
-    std::cout << "client with ip " << c->client_ip_addr << " readable\n";
-    #endif
+    log(std::format("client with ip {} readable\n", c->client_ip_addr));
     size_t end = c->rbuf_offset;
     for (;;) {
         ssize_t n = ::recv(c->fd, c->rbuf + end, sizeof(c->rbuf) - end, 0);
@@ -161,9 +144,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnClientReadable(ClientConn<TC
     // drain as many complete request frames as the buffer can hold
     size_t parsed = 0;
     while (!c->closing && end - parsed >= sizeof(uint32_t)) {
-        #ifdef DEBUG
-        std::cout << "reading request\n";
-        #endif
+        log("reading request\n");
 
         uint32_t net_len;
         std::memcpy(&net_len, c->rbuf + parsed, sizeof(net_len));
@@ -182,9 +163,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnClientReadable(ClientConn<TC
         }
         parsed += frame_size;
 
-        #ifdef DEBUG
-        std::cout << "posting inbound request from client with client_ip_addr " << c->client_ip_addr << " to node inbox\n";
-        #endif
+        log(std::format("posting inbound request from client with client_ip_addr {} to node inbox\n", c->client_ip_addr));
         post_node_inbox(std::move(std::get<NodeMessage>(request_raw)));
     }
     c->rbuf_offset = end - parsed;
@@ -194,7 +173,7 @@ inline std::optional<const char*> EventLoop<TCP>::OnClientReadable(ClientConn<TC
 
 template <SocketType T>
 inline std::optional<std::string> EventLoop<T>::post_reply(AppendEntriesRespPayload& __restrict payload) {
-    if (!client_data.client_ip_to_conn.contains(payload.client_ip_addr)) {
+    if (!client_data.client_ip_to_conn.contains(payload.client_ip_addr)) [[unlikely]] {
         return std::format(
             "failed to post AE reply: payload IP + port token {} not found in client connections map",
             payload.client_ip_addr
@@ -202,9 +181,7 @@ inline std::optional<std::string> EventLoop<T>::post_reply(AppendEntriesRespPayl
     }
     ClientConn<T>* c = client_data.client_ip_to_conn[payload.client_ip_addr];
 
-    #ifdef DEBUG
-    std::cout << "posting AE reply to outbound queue to node w/ ip " << c->client_ip_addr << "\n";
-    #endif
+    log(std::format("posting AE reply to outbound queue to node w/ ip {}\n", c->client_ip_addr));
 
     if constexpr (T == TCP) {
         if (c->wbuf_offset > 0) {
@@ -247,9 +224,7 @@ inline std::optional<std::string> EventLoop<T>::post_reply(RequestVoteRespPayloa
     }
     ClientConn<T>* c = client_data.client_ip_to_conn[payload.client_ip_addr];
 
-    #ifdef DEBUG
-    std::cout << "posting RV reply to outbound queue to node w/ ip " << c->client_ip_addr << "\n";
-    #endif
+    log(std::format("posting RV reply to outbound queue to node w/ ip {}\n", c->client_ip_addr));
 
     if constexpr (T == TCP) {
         if (c->wbuf_offset > 0) {
@@ -284,7 +259,7 @@ inline std::optional<std::string> EventLoop<T>::post_reply(RequestVoteRespPayloa
 
 template <SocketType T>
 inline std::optional<std::string> EventLoop<T>::post_reply(InstallSnapshotRespPayload& __restrict payload) {
-    if (!client_data.client_ip_to_conn.contains(payload.client_ip_addr)) {
+    if (!client_data.client_ip_to_conn.contains(payload.client_ip_addr)) [[unlikely]] {
         return std::format(
             "failed to post IS reply: payload IP + port token {} not found in client connections map",
             payload.client_ip_addr
@@ -292,9 +267,7 @@ inline std::optional<std::string> EventLoop<T>::post_reply(InstallSnapshotRespPa
     }
     ClientConn<T>* c = client_data.client_ip_to_conn[payload.client_ip_addr];
 
-    #ifdef DEBUG
-    std::cout << "posting IS reply to outbound queue to node w/ ip " << c->client_ip_addr << "\n";
-    #endif
+    log(std::format("posting IS reply to outbound queue to node w/ ip {}\n", c->client_ip_addr));
 
     if constexpr (T == TCP) {
         if (c->wbuf_offset > 0) {
@@ -320,7 +293,7 @@ inline std::optional<std::string> EventLoop<T>::post_reply(InstallSnapshotRespPa
     if constexpr (T == UDP) {
         modify_err = modify_listener_interest(listen_epoll_events | EPOLLOUT);
     }
-    if (modify_err) {
+    if (modify_err) [[unlikely]] {
         return modify_err.value();
     }
     Wake();

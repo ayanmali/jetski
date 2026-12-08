@@ -1,7 +1,6 @@
 #pragma once
 #include <cstring>
 #include <new>
-#define DEBUG
 #include <array>
 #include <string>
 #include <ranges>
@@ -9,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <sys/types.h>
+
+static constexpr bool DEBUG = true;
 
 static constexpr int BASE_CLUSTER_SIZE = 3;
 
