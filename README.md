@@ -57,8 +57,6 @@ The following parameters must be explicitly configured:
 
 - `MAX_NODES` - the maximum number of nodes that the cluster can grow to during runtime. This is used for appropriately sizing certain data structures and for maintaining fixed file offsets for cluster data. This value should be greater than or equal to `BASE_CLUSTER_SIZE`.
 
-- `MY_ID` - the logical ID of the node this is being ran on. Must be unique across every node, and must be dense (i.e. 0,1,... BASE_CLUSTER_SIZE-1) and not sparse. Must be >= 0.
-
 - `CMD_SIZE` - Each log entry contains a term number and a byte-array command of fixed size `CMD_SIZE`. Adjust this based on your application state and the log entries that are used to modify it.
 
 Each node must be supplied its ID at runtime (for example, via a command line argument). IDs must be unique across every node, and must be dense (i.e. 0,1,... BASE_CLUSTER_SIZE-1) and not sparse. IDs must be >= 0.
